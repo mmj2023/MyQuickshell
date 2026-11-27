@@ -1,0 +1,4 @@
+module qs.Modules.Screenshot
+ScreenshotManager 1.0 ScreenshotManager.qml
+ScreenshotOverlay 1.0 ScreenshotOverlay.qml
+ScreenshotAnnotationNode 1.0 ScreenshotAnnotationNode.qml

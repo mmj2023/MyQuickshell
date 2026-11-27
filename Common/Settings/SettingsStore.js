@@ -111,6 +111,27 @@ function migrateToVersion(obj, targetVersion) {
         });
         settings.barRightWidgets = rightWidgetsWithNotepad;
     }
+    if (currentVersion < 10 && Array.isArray(settings.barRightWidgets) &&
+        !settings.barRightWidgets.some(function(widget) {
+            return widget && widget.id === "screenshotButton";
+        })) {
+        var rightWidgetsWithScreenshot = settings.barRightWidgets.slice();
+        var notepadIndex = rightWidgetsWithScreenshot.findIndex(function(widget) {
+            return widget && widget.id === "notepadButton";
+        });
+        var controlCenterIndex = rightWidgetsWithScreenshot.findIndex(function(widget) {
+            return widget && widget.id === "controlCenterButton";
+        });
+        var screenshotIndex = notepadIndex >= 0
+            ? notepadIndex
+            : (controlCenterIndex >= 0
+                ? controlCenterIndex : rightWidgetsWithScreenshot.length);
+        rightWidgetsWithScreenshot.splice(screenshotIndex, 0, {
+            id: "screenshotButton",
+            enabled: true
+        });
+        settings.barRightWidgets = rightWidgetsWithScreenshot;
+    }
     settings.configVersion = targetVersion;
     return settings;
 }
