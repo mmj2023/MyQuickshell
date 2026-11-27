@@ -4,7 +4,9 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import qs.Common
 import qs.Services
+import "WallpaperShortcutConfig.js" as ShortcutConfig
 
 Singleton {
   id: root
@@ -42,6 +44,18 @@ Singleton {
   property bool waitingForSwitcherKeyRelease: false
   readonly property int switcherReleaseGraceMs: 150
   readonly property int overlayActivationDelayMs: switcherReleaseGraceMs + 1
+  readonly property string defaultShortcut: "ALT + Tab"
+  property string pendingShortcut: SettingsData.windowSwitcherShortcut
+    || root.defaultShortcut
+  property string requestedShortcut: ""
+  property string activeShortcut: ""
+  property bool shortcutCaptureActive: false
+  property bool shortcutCheckPending: false
+  property bool shortcutApplyPending: false
+  property bool shortcutBindingsSuspended: false
+  property bool shortcutBound: false
+  property string shortcutStatus: qsTr("Window switcher shortcut is starting.")
+  property bool shortcutStatusIsError: false
 
   Timer {
     id: overlayActivationTimer
@@ -674,6 +688,221 @@ Singleton {
     root.dispatchLua("hl.unbind(" + root.luaString(combo) + ")")
   }
 
+  function setShortcutStatus(message, isError) {
+    root.shortcutStatus = message
+    root.shortcutStatusIsError = isError
+  }
+
+  function canonicalShortcut(value) {
+    const parts = String(value || "").trim().split(/\s*\+\s*/)
+    if (parts.length < 2)
+      return ""
+    const key = parts.pop()
+    if (key.toUpperCase() === "TAB") {
+      const canonicalModifiers = WallpaperService.canonicalShortcut(
+        parts.concat(["A"]).join(" + ")
+      )
+      return canonicalModifiers
+        ? canonicalModifiers.replace(/ \+ A$/, " + Tab") : ""
+    }
+    return WallpaperService.canonicalShortcut(
+      parts.concat([key]).join(" + ")
+    )
+  }
+
+  function reverseShortcut(shortcut) {
+    if (!shortcut)
+      return ""
+    const parts = shortcut.split(" + ")
+    const key = parts.pop()
+    parts.push("SHIFT")
+    parts.push(key)
+    return root.canonicalShortcut(parts.join(" + "))
+  }
+
+  function isValidSwitcherShortcut(shortcut) {
+    const modifiers = String(shortcut).split(" + ").slice(0, -1)
+    return modifiers.length === 1 && modifiers[0] === "ALT"
+  }
+
+  function inspectShortcutBindings(output, shortcut) {
+    const normalized = shortcut.replace(/ \+ Tab$/, " + TAB")
+    return WallpaperService.inspectBindings(output, normalized)
+  }
+
+  function clearSwitcherBindings(extraShortcut) {
+    const combos = [
+      "ALT + Tab",
+      "ALT + SHIFT + Tab",
+      "ALT + grave",
+      "ALT + Alt_L",
+      "ALT + Alt_R",
+      "SHIFT + Shift_L",
+      "SHIFT + Shift_R",
+      root.activeShortcut,
+      root.reverseShortcut(root.activeShortcut),
+      extraShortcut,
+      root.reverseShortcut(extraShortcut)
+    ]
+    const unique = []
+    for (const combo of combos) {
+      if (combo && unique.indexOf(combo) < 0) {
+        unique.push(combo)
+        root.unbind(combo)
+      }
+    }
+  }
+
+  function suspendShortcutBindings() {
+    if (WorkspacesService.backend !== "hyprland")
+      return
+    root.clearSwitcherBindings(root.requestedShortcut)
+    root.shortcutBindingsSuspended = true
+    root.shortcutBound = false
+  }
+
+  function failShortcutApply(message) {
+    const rejectedShortcut = root.requestedShortcut || root.pendingShortcut
+    root.shortcutCheckPending = false
+    root.shortcutApplyPending = false
+    root.forceLoadKeybindings()
+    root.pendingShortcut = rejectedShortcut
+    root.setShortcutStatus(message, true)
+  }
+
+  function beginShortcutCapture() {
+    if (root.shortcutCheckPending || root.shortcutApplyPending)
+      return
+    root.suspendShortcutBindings()
+    root.shortcutCaptureActive = true
+    root.setShortcutStatus(
+      qsTr("Hold Alt and press a key. Shift is reserved for reverse cycling; Esc cancels."),
+      false
+    )
+  }
+
+  function cancelShortcutCapture() {
+    root.shortcutCaptureActive = false
+    root.forceLoadKeybindings()
+    root.setShortcutStatus(qsTr("Shortcut capture canceled."), false)
+  }
+
+  function captureShortcut(key, modifiers) {
+    if (!root.shortcutCaptureActive)
+      return false
+    if (key === Qt.Key_Escape) {
+      root.cancelShortcutCapture()
+      return true
+    }
+
+    let keyName = ""
+    if (key === Qt.Key_Tab)
+      keyName = "Tab"
+    else if (key >= Qt.Key_A && key <= Qt.Key_Z)
+      keyName = String.fromCharCode(key)
+    else if (key >= Qt.Key_0 && key <= Qt.Key_9)
+      keyName = String.fromCharCode(key)
+    else if (key >= Qt.Key_F1 && key <= Qt.Key_F12)
+      keyName = "F" + (key - Qt.Key_F1 + 1)
+    if (!keyName)
+      return true
+
+    const parts = []
+    if ((modifiers & Qt.MetaModifier) !== 0) parts.push("SUPER")
+    if ((modifiers & Qt.ControlModifier) !== 0) parts.push("CTRL")
+    if ((modifiers & Qt.AltModifier) !== 0) parts.push("ALT")
+    if ((modifiers & Qt.ShiftModifier) !== 0) parts.push("SHIFT")
+    if (parts.indexOf("ALT") < 0) {
+      root.setShortcutStatus(
+        qsTr("The window switcher shortcut must include Alt."),
+        true
+      )
+      return true
+    }
+    if (parts.length !== 1 || parts[0] !== "ALT") {
+      root.setShortcutStatus(
+        qsTr("Use Alt as the only modifier; Shift is reserved for reverse cycling."),
+        true
+      )
+      return true
+    }
+
+    parts.push(keyName)
+    const capturedShortcut = root.canonicalShortcut(parts.join(" + "))
+    root.shortcutCaptureActive = false
+    root.forceLoadKeybindings()
+    root.pendingShortcut = capturedShortcut
+    root.setShortcutStatus(
+      qsTr("Captured %1. Apply it to check for conflicts.")
+        .arg(capturedShortcut),
+      false
+    )
+    return true
+  }
+
+  function applyShortcut() {
+    if (root.shortcutCaptureActive) {
+      root.setShortcutStatus(
+        qsTr("Finish or cancel shortcut capture first."),
+        true
+      )
+      return false
+    }
+    if (root.shortcutCheckPending || root.shortcutApplyPending)
+      return false
+
+    const shortcut = root.canonicalShortcut(root.pendingShortcut)
+    if (!shortcut || !root.isValidSwitcherShortcut(shortcut)) {
+      root.setShortcutStatus(
+        qsTr("Use Alt as the only modifier; Shift is reserved for reverse cycling."),
+        true
+      )
+      return false
+    }
+    root.pendingShortcut = shortcut
+    if (shortcut === root.activeShortcut) {
+      root.setShortcutStatus(
+        qsTr("That window switcher shortcut is already applied."),
+        false
+      )
+      return true
+    }
+    if (WorkspacesService.backend !== "hyprland") {
+      root.setShortcutStatus(
+        qsTr("Window switcher shortcuts require a Hyprland session."),
+        true
+      )
+      return false
+    }
+
+    root.requestedShortcut = shortcut
+    root.shortcutApplyPending = true
+    root.shortcutCheckPending = true
+    root.suspendShortcutBindings()
+    root.setShortcutStatus(qsTr("Checking Hyprland shortcuts…"), false)
+    bindCheckProcess.running = true
+    return true
+  }
+
+  function activateRequestedShortcut() {
+    if (!SettingsData.setMany({
+      windowSwitcherShortcut: root.requestedShortcut
+    })) {
+      root.failShortcutApply(
+        qsTr("The shortcut could not be saved; the previous bind was restored.")
+      )
+      return
+    }
+    root.pendingShortcut = root.requestedShortcut
+    root.shortcutCheckPending = false
+    root.shortcutApplyPending = false
+    root.forceLoadKeybindings()
+    root.setShortcutStatus(
+      qsTr("Window switcher shortcut applied: %1").arg(root.activeShortcut),
+      false
+    )
+  }
+
   function bind(combo, action, description, flags) {
     const command = root.ipcCommand(action)
     root.dispatchLua("hl.bind("
@@ -684,29 +913,145 @@ Singleton {
   }
 
   function forceLoadKeybindings() {
-    if (WorkspacesService.backend !== "hyprland")
+    if (WorkspacesService.backend !== "hyprland") {
+      root.shortcutBound = false
+      root.setShortcutStatus(
+        qsTr("Window switcher shortcuts require a Hyprland session."),
+        true
+      )
       return
+    }
 
-    const hyprshellBindings = [
-      "ALT + Tab",
-      "ALT + SHIFT + Tab",
-      "ALT + grave",
-      "ALT + Alt_L",
-      "ALT + Alt_R",
-      "SHIFT + Shift_L",
-      "SHIFT + Shift_R"
-    ]
-    for (const combo of hyprshellBindings)
-      root.unbind(combo)
+    const shortcut = root.canonicalShortcut(
+      SettingsData.windowSwitcherShortcut || root.defaultShortcut
+    )
+    if (!shortcut || !root.isValidSwitcherShortcut(shortcut)) {
+      root.shortcutBound = false
+      root.setShortcutStatus(
+        qsTr("The saved window switcher shortcut is invalid."),
+        true
+      )
+      return
+    }
+    const reverse = root.reverseShortcut(shortcut)
+    root.clearSwitcherBindings(shortcut)
+    root.activeShortcut = shortcut
+    root.pendingShortcut = shortcut
 
-    root.bind("ALT + Tab", "next", "MyQuickshell window switcher", "auto_consuming = true")
-    root.bind("ALT + SHIFT + Tab", "previous", "MyQuickshell window switcher (reverse)", "auto_consuming = true")
+    root.bind(shortcut, "next", "MyQuickshell window switcher", "auto_consuming = true")
+    root.bind(reverse, "previous", "MyQuickshell window switcher (reverse)", "auto_consuming = true")
+    root.bind(shortcut, "switcherKeyReleased", "Window switcher key released", "release = true, transparent = true")
+    root.bind(reverse, "switcherKeyReleased", "Window switcher key released", "release = true, transparent = true")
     root.bind("ALT + grave", "previous", "MyQuickshell window switcher (reverse)", "auto_consuming = true")
-    root.bind("ALT + Tab", "switcherKeyReleased", "Window switcher key released", "release = true, transparent = true")
-    root.bind("ALT + SHIFT + Tab", "switcherKeyReleased", "Window switcher key released", "release = true, transparent = true")
     root.bind("ALT + grave", "switcherKeyReleased", "Window switcher key released", "release = true, transparent = true")
     root.bind("ALT + Alt_L", "release", "Select window and close switcher", "release = true, auto_consuming = true, transparent = true")
     root.bind("ALT + Alt_R", "release", "Select window and close switcher", "release = true, auto_consuming = true, transparent = true")
+    root.shortcutBound = true
+    root.shortcutBindingsSuspended = false
+    root.setShortcutStatus(
+      qsTr("Applied: %1 (reverse: %2)").arg(shortcut).arg(reverse),
+      false
+    )
+  }
+
+  Process {
+    id: bindCheckProcess
+    command: ["hyprctl", "binds", "-j"]
+
+    stdout: StdioCollector {
+      id: bindCheckOutput
+      waitForEnd: true
+    }
+
+    stderr: StdioCollector {
+      id: bindCheckError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        const detail = bindCheckError.text.trim()
+        root.failShortcutApply(
+          detail
+            ? qsTr("Could not check Hyprland shortcuts. %1").arg(detail)
+            : qsTr("Could not check Hyprland shortcuts.")
+        )
+        return
+      }
+
+      const reverse = root.reverseShortcut(root.requestedShortcut)
+      const forwardResult = root.inspectShortcutBindings(
+        bindCheckOutput.text, root.requestedShortcut
+      )
+      const reverseResult = root.inspectShortcutBindings(
+        bindCheckOutput.text, reverse
+      )
+      if (!forwardResult.valid || !reverseResult.valid
+          || forwardResult.conflict || reverseResult.conflict) {
+        root.failShortcutApply(
+          !forwardResult.valid || !reverseResult.valid
+            ? qsTr("Could not verify the requested Hyprland shortcuts.")
+            : qsTr("The forward or reverse shortcut is already in use.")
+        )
+        return
+      }
+      root.setShortcutStatus(qsTr("Checking Hyprland Lua config…"), false)
+      configBindCheckProcess.running = true
+    }
+  }
+
+  Process {
+    id: configBindCheckProcess
+    command: [
+      "find", "-L", WallpaperService.hyprlandConfigPath, "-type", "f",
+      "-name", "*.lua", "-exec", "sh", "-c",
+      "for file do printf '\\n__MYQUICKSHELL_LUA_FILE__\\n' || exit 1; cat \"$file\" || exit 1; printf '\\n' || exit 1; done",
+      "sh", "{}", "+"
+    ]
+
+    stdout: StdioCollector {
+      id: configBindCheckOutput
+      waitForEnd: true
+    }
+
+    stderr: StdioCollector {
+      id: configBindCheckError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        const detail = configBindCheckError.text.trim()
+        root.failShortcutApply(
+          detail
+            ? qsTr("Could not read the Hyprland Lua config. %1").arg(detail)
+            : qsTr("Could not read the Hyprland Lua config.")
+        )
+        return
+      }
+
+      const reverse = root.reverseShortcut(root.requestedShortcut)
+      const forwardResult = ShortcutConfig.inspectBindings(
+        configBindCheckOutput.text,
+        root.requestedShortcut,
+        root.canonicalShortcut
+      )
+      const reverseResult = ShortcutConfig.inspectBindings(
+        configBindCheckOutput.text,
+        reverse,
+        root.canonicalShortcut
+      )
+      if (!forwardResult.valid || !reverseResult.valid
+          || forwardResult.conflict || reverseResult.conflict) {
+        root.failShortcutApply(
+          !forwardResult.valid || !reverseResult.valid
+            ? qsTr("Could not verify shortcut binds in the Lua config.")
+            : qsTr("The forward or reverse shortcut is already used in the Lua config.")
+        )
+        return
+      }
+      root.activateRequestedShortcut()
+    }
   }
 
   Connections {
@@ -724,23 +1069,25 @@ Singleton {
     }
   }
 
+  Connections {
+    target: SettingsData
+    function onSettingsApplied() {
+      root.pendingShortcut = SettingsData.windowSwitcherShortcut
+        || root.defaultShortcut
+      root.forceLoadKeybindings()
+    }
+  }
+
   Component.onCompleted: {
     root.rememberActiveWindow()
-    root.forceLoadKeybindings()
+    if (SettingsData._hasLoaded)
+      root.forceLoadKeybindings()
   }
 
   Component.onDestruction: {
     overlayActivationTimer.stop()
     switcherReleaseTimer.stop()
-    const bindings = [
-      "ALT + Tab",
-      "ALT + SHIFT + Tab",
-      "ALT + grave",
-      "ALT + Alt_L",
-      "ALT + Alt_R"
-    ]
-    for (const combo of bindings)
-      root.unbind(combo)
+    root.clearSwitcherBindings(root.activeShortcut)
   }
 
   IpcHandler {
