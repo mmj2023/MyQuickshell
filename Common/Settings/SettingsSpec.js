@@ -76,6 +76,7 @@ var SPEC = {
             { id: "memUsage", enabled: true },
             { id: "diskUsage", enabled: true },
             { id: "battery", enabled: true },
+            { id: "screenshotButton", enabled: true },
             { id: "notepadButton", enabled: true },
             { id: "controlCenterButton", enabled: true }
         ]
@@ -96,10 +97,25 @@ var SPEC = {
     wallpaperIntervalMinutes: { def: 30 },
     wallpaperFit: { def: "cover" },
     wallpaperShortcut: { def: "" },
+    screenshotDirectory: { def: "" },
+    screenshotShortcut: { def: "SUPER + SHIFT + S" },
+    screenshotClipboard: { def: true },
+    screenshotMode: { def: "region" },
+    screenshotDelaySeconds: { def: 0 },
+    screenshotFormat: { def: "webp" },
+    screenshotLastRegion: { def: {} },
+    screenshotRememberRegion: { def: true },
+    screenshotShowMagnifier: { def: true },
+    screenshotMagnifierSquare: { def: false },
+    screenshotShowPointer: { def: true },
+    windowSwitcherShortcut: { def: "ALT + Tab" },
     barSpacing: { def: 0 },
     barInnerPadding: { def: -2 },
     barPosition: { def: 1 },
     hiddenTrayIds: { def: [] },
     brightnessDevicePins: { def: {} },
-    brightnessExponentialDevices: { def: [] }
+    brightnessExponentialDevices: { def: [] },
+    headphoneVolumeRuleEnabled: { def: true },
+    headphoneVolumeRuleLimit: { def: 0.5 },
+    headphoneVolumeRulePromptSeen: { def: false }
 };

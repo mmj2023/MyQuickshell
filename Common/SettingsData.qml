@@ -14,7 +14,7 @@ import "Settings/SpecUtil.js" as Util
 Singleton {
   id: root
 
-  readonly property int settingsConfigVersion: 9
+  readonly property int settingsConfigVersion: 12
   readonly property string _configDir: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/myquickshell"
   readonly property string settingsPath: _configDir + "/settings.json"
 
@@ -81,12 +81,27 @@ Singleton {
   property int wallpaperIntervalMinutes: 30
   property string wallpaperFit: "cover"
   property string wallpaperShortcut: ""
+  property string screenshotDirectory: ""
+  property string screenshotShortcut: "SUPER + SHIFT + S"
+  property bool screenshotClipboard: true
+  property string screenshotMode: "region"
+  property int screenshotDelaySeconds: 0
+  property string screenshotFormat: "webp"
+  property var screenshotLastRegion: ({})
+  property bool screenshotRememberRegion: true
+  property bool screenshotShowMagnifier: true
+  property bool screenshotMagnifierSquare: false
+  property bool screenshotShowPointer: true
+  property string windowSwitcherShortcut: "ALT + Tab"
   property int barSpacing: 0
   property int barInnerPadding: -2
   property int barPosition: 1
   property var hiddenTrayIds: Util.cloneDef(Spec.SPEC["hiddenTrayIds"].def)
   property var brightnessDevicePins: Util.cloneDef(Spec.SPEC["brightnessDevicePins"].def)
   property var brightnessExponentialDevices: Util.cloneDef(Spec.SPEC["brightnessExponentialDevices"].def)
+  property bool headphoneVolumeRuleEnabled: true
+  property real headphoneVolumeRuleLimit: 0.5
+  property bool headphoneVolumeRulePromptSeen: false
 
   // ---- helper accessors ---------------------------------------------------
   function isBarWidgetEnabled(list, id) {

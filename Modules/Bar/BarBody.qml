@@ -32,6 +32,7 @@ Item {
   Component { id: batteryComp; BatteryWidget {} }
   Component { id: settingsComp; SettingsWidget {} }
   Component { id: notepadComp; NotesWidget {} }
+  Component { id: screenshotComp; ScreenshotWidget {} }
 
   function registryFor(id) {
     switch (id) {
@@ -50,6 +51,7 @@ Item {
     case "battery": return batteryComp
     case "controlCenterButton": return settingsComp
     case "notepadButton": return notepadComp
+    case "screenshotButton": return screenshotComp
     default: return null
     }
   }
@@ -68,6 +70,7 @@ Item {
   }
 
   property var _created: []
+  property var _systemTrayWidget: null
 
   function fillRow(list, hostRow) {
     if (!list) return
@@ -89,7 +92,18 @@ Item {
       }
       if (groupCpuMemory && entry.id === "cpuUsage")
         initProps["groupedMemory"] = true
-      var obj = comp.createObject(targetRow, initProps)
+      var obj = null
+      if (entry.id === "systemTray" && root._systemTrayWidget) {
+        obj = root._systemTrayWidget
+        obj.parent = targetRow
+        obj.screen = root.screen
+        obj.parentScreen = root.screen
+        obj.barWindow = root.barWindow
+      } else {
+        obj = comp.createObject(targetRow, initProps)
+        if (obj && entry.id === "systemTray")
+          root._systemTrayWidget = obj
+      }
       if (obj) {
         if (entry.id === "focusedWindow") {
           const titleWidget = obj
@@ -107,9 +121,14 @@ Item {
 
   function rebuild() {
     for (var i = 0; i < root._created.length; i++) {
-      root._created[i].destroy()
+      if (root._created[i] !== root._systemTrayWidget)
+        root._created[i].destroy()
     }
     root._created = []
+    if (!root.hasEnabledWidget("systemTray") && root._systemTrayWidget) {
+      root._systemTrayWidget.destroy()
+      root._systemTrayWidget = null
+    }
     root.fillRow(SettingsData.barLeftWidgets, leftRow)
     root.fillRow(SettingsData.barCenterWidgets, centerRow)
     root.fillRow(SettingsData.barRightWidgets, rightRow)

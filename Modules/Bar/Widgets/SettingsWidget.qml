@@ -43,12 +43,26 @@ BasePill {
   readonly property var networks: root.wifiDevice && root.wifiDevice.networks
     ? root.wifiDevice.networks.values.slice().sort((a, b) => b.signalStrength - a.signalStrength)
     : []
+  readonly property bool connectivityChecksEnabled:
+    Networking.canCheckConnectivity && Networking.connectivityCheckEnabled
+  readonly property bool captivePortalDetected:
+    !!root.wifiDevice?.connected
+      && root.connectivityChecksEnabled
+      && Networking.connectivity === NetworkConnectivity.Portal
+  readonly property bool showCaptivePortalAction:
+    !!root.wifiDevice?.connected
+      && (!root.connectivityChecksEnabled
+        || Networking.connectivity !== NetworkConnectivity.Full)
+  readonly property string captivePortalUrl: "http://ping.omacom.io/nm-check.txt"
   readonly property var adapter: Bluetooth.defaultAdapter
   readonly property var bluetoothDevices: Bluetooth.devices
     ? Bluetooth.devices.values.filter(device =>
       device.paired || device.connected || (root.adapter && root.adapter.discovering))
     : []
-  readonly property var connectedBluetoothDevice: root.bluetoothDevices.find(device => device.connected) || null
+  readonly property var connectedBluetoothDevice:
+    root.bluetoothDevices.find(device =>
+      device.connected && BluetoothService.isAudioDevice(device))
+      || root.bluetoothDevices.find(device => device.connected) || null
   readonly property string brightnessPinKey: root.parentScreen ? root.parentScreen.name : "default"
   readonly property var brightnessPins: {
     const saved = SettingsData.brightnessDevicePins || {}
@@ -82,7 +96,7 @@ BasePill {
     const device = root.connectedBluetoothDevice
     if (!device)
       return []
-    return [
+    const rows = [
       ["Device", device.name || device.deviceName || "Bluetooth device", true],
       ["Address", device.address || "", true],
       ["Status", BluetoothDeviceState.toString(device.state), false],
@@ -90,7 +104,18 @@ BasePill {
       ["Trusted", device.trusted ? "Yes" : "No", false],
       ["Blocked", device.blocked ? "Yes" : "No", false],
       ["Battery", device.batteryAvailable ? Math.round(device.battery * 100) + "%" : "", false]
-    ].filter(row => row[1] !== "")
+    ]
+    const codecInfo = BluetoothService.codecInfoFor(device)
+    if (codecInfo) {
+      const codecStatus = codecInfo.status === "loading" ? "Reading…"
+        : (codecInfo.status === "unavailable"
+          ? (BluetoothService.wpexecChecked && !BluetoothService.wpexecAvailable
+            ? "Unavailable (WirePlumber wpexec missing)" : "Unavailable")
+          : (codecInfo.status === "none" ? "No active audio profile" : "Not checked"))
+      rows.push(["Audio profile", codecInfo.profile || codecStatus, false, true])
+      rows.push(["Audio codec", codecInfo.codec || codecStatus, false])
+    }
+    return rows.filter(row => row[1] !== "")
   }
   readonly property var audioSinks: Pipewire.nodes
     ? Pipewire.nodes.values.filter(node => node.audio && node.isSink && !node.isStream)
@@ -98,6 +123,7 @@ BasePill {
   readonly property var audioSources: Pipewire.nodes
     ? Pipewire.nodes.values.filter(node => node.audio && !node.isSink && !node.isStream)
     : []
+
   readonly property var activeSink: Pipewire.defaultAudioSink
   readonly property var activeSource: Pipewire.defaultAudioSource
   readonly property bool audioReady: !!root.activeSink && root.activeSink.ready && !!root.activeSink.audio
@@ -139,6 +165,44 @@ BasePill {
     return rows.filter(row => row[1] !== "")
   }
 
+  Connections {
+    target: root.wifiDevice
+    function onConnectedChanged() {
+      if (root.panelOpen && root.activeQuickSection === "wifi")
+        Qt.callLater(root.checkWifiConnectivity)
+    }
+  }
+
+  Connections {
+    target: root.connectedBluetoothDevice
+    function onConnectedChanged() {
+      if (root.panelOpen && root.activeQuickSection === "bluetooth"
+          && root.connectedBluetoothDevice?.connected)
+        Qt.callLater(root.refreshBluetoothAudioInfo)
+    }
+  }
+
+  Timer {
+    interval: 15000
+    repeat: true
+    running: root.panelOpen
+      && root.activeQuickSection === "bluetooth"
+      && root.bluetoothDevices.some(device =>
+        device.connected && BluetoothService.isAudioDevice(device))
+    onTriggered: root.refreshBluetoothAudioInfo(true)
+  }
+
+  Timer {
+    interval: 10000
+    repeat: true
+    running: root.panelOpen
+      && root.activeQuickSection === "wifi"
+      && !!root.wifiDevice?.connected
+      && root.connectivityChecksEnabled
+      && Networking.connectivity !== NetworkConnectivity.Full
+    onTriggered: root.checkWifiConnectivity()
+  }
+
   function formatNetworkBytes(value) {
     let bytes = Number(value)
     if (!isFinite(bytes) || bytes < 0)
@@ -154,6 +218,28 @@ BasePill {
 
   function formatNetworkRate(value) {
     return formatNetworkBytes(value) + "/s"
+  }
+
+  function checkWifiConnectivity() {
+    if (root.wifiDevice?.connected && root.connectivityChecksEnabled)
+      Networking.checkConnectivity()
+  }
+
+  function refreshBluetoothAudioInfo(force) {
+    for (let i = 0; i < root.bluetoothDevices.length; i++) {
+      const device = root.bluetoothDevices[i]
+      if (device.connected && BluetoothService.isAudioDevice(device))
+        BluetoothService.refreshDeviceCodec(device, force === true)
+    }
+  }
+
+  function openCaptivePortal() {
+    root.connectionError = ""
+    if (!Qt.openUrlExternally(root.captivePortalUrl)) {
+      root.connectionError = "Could not open the Wi-Fi sign-in page. Check your default browser."
+      return
+    }
+    root.panelOpen = false
   }
 
   function formatNetworkLinkSpeed(value) {
@@ -321,6 +407,78 @@ BasePill {
     root.colorPickerOpen = true
   }
 
+  function shortcutPendingValue(shortcutId) {
+    if (shortcutId === "wallpaper")
+      return WallpaperService.pendingShortcut
+    if (shortcutId === "screenshot")
+      return ScreenshotService.pendingShortcut
+    return WindowSwitcherService.pendingShortcut
+  }
+
+  function shortcutStatusValue(shortcutId) {
+    if (shortcutId === "wallpaper")
+      return WallpaperService.shortcutStatus
+    if (shortcutId === "screenshot")
+      return ScreenshotService.shortcutStatus
+    return WindowSwitcherService.shortcutStatus
+  }
+
+  function shortcutStatusIsError(shortcutId) {
+    if (shortcutId === "wallpaper")
+      return WallpaperService.shortcutStatusIsError
+    if (shortcutId === "screenshot")
+      return ScreenshotService.shortcutStatusIsError
+    return WindowSwitcherService.shortcutStatusIsError
+  }
+
+  function shortcutCaptureActive(shortcutId) {
+    if (shortcutId === "wallpaper")
+      return WallpaperService.shortcutCaptureActive
+    if (shortcutId === "screenshot")
+      return ScreenshotService.shortcutCaptureActive
+    return WindowSwitcherService.shortcutCaptureActive
+  }
+
+  function shortcutBusy(shortcutId) {
+    if (shortcutId === "wallpaper")
+      return WallpaperService.shortcutCheckPending
+        || WallpaperService.shortcutApplyPending
+    if (shortcutId === "screenshot")
+      return ScreenshotService.shortcutCheckPending
+        || ScreenshotService.shortcutApplyPending
+    return WindowSwitcherService.shortcutCheckPending
+      || WindowSwitcherService.shortcutApplyPending
+  }
+
+  function beginShortcutCapture(shortcutId) {
+    root.cancelShortcutCaptures()
+    if (shortcutId === "wallpaper")
+      WallpaperService.beginShortcutCapture()
+    else if (shortcutId === "screenshot")
+      ScreenshotService.beginShortcutCapture()
+    else
+      WindowSwitcherService.beginShortcutCapture()
+    settingsSurface.forceActiveFocus()
+  }
+
+  function applyShortcut(shortcutId) {
+    if (shortcutId === "wallpaper")
+      WallpaperService.applyShortcut()
+    else if (shortcutId === "screenshot")
+      ScreenshotService.applyShortcut()
+    else
+      WindowSwitcherService.applyShortcut()
+  }
+
+  function cancelShortcutCaptures() {
+    if (WallpaperService.shortcutCaptureActive)
+      WallpaperService.cancelShortcutCapture()
+    if (ScreenshotService.shortcutCaptureActive)
+      ScreenshotService.cancelShortcutCapture()
+    if (WindowSwitcherService.shortcutCaptureActive)
+      WindowSwitcherService.cancelShortcutCapture()
+  }
+
   PopupWindow {
     id: settingsPopup
     anchor.window: root.barWindow
@@ -343,6 +501,7 @@ BasePill {
         if (root.adapter)
           root.adapter.discovering = root.activeQuickSection === "bluetooth"
       } else {
+        root.cancelShortcutCaptures()
         root.panelOpen = false
         root.activeQuickSection = ""
         root.pendingNetwork = null
@@ -357,7 +516,22 @@ BasePill {
     }
 
     Rectangle {
+      id: settingsSurface
       anchors.fill: parent
+      focus: settingsPopup.visible
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function(event) {
+        if (WallpaperService.shortcutCaptureActive) {
+          WallpaperService.captureShortcut(event.key, event.modifiers)
+          event.accepted = true
+        } else if (ScreenshotService.shortcutCaptureActive) {
+          ScreenshotService.captureShortcut(event.key, event.modifiers)
+          event.accepted = true
+        } else if (WindowSwitcherService.shortcutCaptureActive) {
+          WindowSwitcherService.captureShortcut(event.key, event.modifiers)
+          event.accepted = true
+        }
+      }
       radius: Theme.cornerRadius
       color: Theme.withAlpha(
         Theme.widgetBaseBackgroundColor,
@@ -474,6 +648,18 @@ BasePill {
               subtitle: Networking.wifiEnabled ? "On" : "Off"
               active: Networking.wifiEnabled
               onClicked: Networking.wifiEnabled = !Networking.wifiEnabled
+            }
+
+            QuickSettingsTile {
+              visible: root.showCaptivePortalAction
+              width: parent.width
+              height: 48
+              iconName: "open_in_browser"
+              title: "Sign in to captive Wi-Fi"
+              subtitle: root.captivePortalDetected
+                ? "Sign-in required" : "Open network sign-in page"
+              active: root.captivePortalDetected
+              onClicked: root.openCaptivePortal()
             }
 
             Column {
@@ -777,7 +963,6 @@ BasePill {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall - 1
               }
-
               Rectangle {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
@@ -899,7 +1084,8 @@ BasePill {
                         color: Theme.widgetTextColor
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSmall - 1
-                        elide: Text.ElideRight
+                        wrapMode: modelData[3] === true ? Text.WordWrap : Text.NoWrap
+                        elide: modelData[3] === true ? Text.ElideNone : Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                         layer.enabled: modelData[2] === true && !bluetoothDetailHover.containsMouse
                         layer.effect: MultiEffect {
@@ -1265,6 +1451,250 @@ BasePill {
                 value: root.audioReady ? root.activeSink.audio.volume : 0
                 onMoved: if (root.audioReady)
                   root.activeSink.audio.volume = value
+              }
+            }
+
+            Rectangle {
+              width: parent.width
+              visible: HeadphoneVolumeService.setupPromptPending
+              implicitHeight: setupPromptColumn.implicitHeight + 16
+              radius: Theme.cornerRadius
+              color: Theme.withAlpha(Theme.primaryContainer, 0.22)
+              border.width: 1
+              border.color: Theme.withAlpha(Theme.primary, 0.35)
+
+              Column {
+                id: setupPromptColumn
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: Theme.spaceXS
+
+                Text {
+                  width: parent.width
+                  text: "Set a headphone connection volume limit?"
+                  color: Theme.widgetTextColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  font.weight: Font.DemiBold
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  width: parent.width
+                  text: "On first connection, volumes above "
+                    + Math.round(SettingsData.headphoneVolumeRuleLimit * 100)
+                    + "% are lowered. Lower levels stay unchanged; later manual changes are allowed."
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  width: parent.width
+                  visible: HeadphoneVolumeService.errorMessage !== ""
+                  text: HeadphoneVolumeService.errorMessage
+                  color: Theme.error
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                  wrapMode: Text.WordWrap
+                }
+
+                Row {
+                  spacing: Theme.spaceS
+
+                  Rectangle {
+                    width: enableRuleText.implicitWidth + 18
+                    height: 28
+                    radius: Theme.hoverRadius
+                    color: Theme.primary
+
+                    Text {
+                      id: enableRuleText
+                      anchors.centerIn: parent
+                      text: "Enable"
+                      color: Theme.primaryText
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: HeadphoneVolumeService.acceptSetup()
+                    }
+                  }
+
+                  Rectangle {
+                    width: dismissRuleText.implicitWidth + 18
+                    height: 28
+                    radius: Theme.hoverRadius
+                    color: Theme.withAlpha(Theme.surfaceContainerHighest, 0.85)
+
+                    Text {
+                      id: dismissRuleText
+                      anchors.centerIn: parent
+                      text: "Not now"
+                      color: Theme.surfaceText
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: HeadphoneVolumeService.dismissSetup()
+                    }
+                  }
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              visible: !HeadphoneVolumeService.setupPromptPending
+              spacing: Theme.spaceXS
+
+              Row {
+                width: parent.width
+                height: 26
+                spacing: Theme.spaceS
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width - limitToggle.width - parent.spacing
+                  text: "Limit headphone connection volume"
+                  color: Theme.widgetTextColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  elide: Text.ElideRight
+                }
+
+                Rectangle {
+                  id: limitToggle
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: 38
+                  height: 22
+                  radius: Theme.pillRadius
+                  color: HeadphoneVolumeService.enabled
+                    ? Theme.primary : Theme.surfaceContainerHighest
+                  border.width: 1
+                  border.color: Theme.withAlpha(Theme.outlineVariant, 0.7)
+                  opacity: HeadphoneVolumeService.busy ? 0.55 : 1
+
+                  Rectangle {
+                    width: 14
+                    height: 14
+                    y: (parent.height - height) / 2
+                    x: HeadphoneVolumeService.enabled
+                      ? parent.width - width - 4 : 4
+                    radius: Theme.pillRadius
+                    color: HeadphoneVolumeService.enabled
+                      ? Theme.primaryText : Theme.surfaceText
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    enabled: !HeadphoneVolumeService.busy
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: HeadphoneVolumeService.setEnabled(!HeadphoneVolumeService.enabled)
+                  }
+                }
+              }
+
+              Row {
+                width: parent.width
+
+                Text {
+                  text: "Maximum on connect"
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                }
+
+                Item {
+                  width: parent.width - limitValue.width
+                  height: 1
+                }
+
+                Text {
+                  id: limitValue
+                  text: Math.round(SettingsData.headphoneVolumeRuleLimit * 100) + "%"
+                  color: Theme.widgetTextColor
+                  font.family: Theme.monoFontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                }
+              }
+
+              Slider {
+                id: connectionLimitSlider
+                property bool changedByUser: false
+                width: parent.width
+                height: 24
+                from: 0.1
+                to: 1
+                stepSize: 0.01
+                value: SettingsData.headphoneVolumeRuleLimit
+                enabled: !HeadphoneVolumeService.busy
+                onMoved: changedByUser = true
+                onPressedChanged: {
+                  if (!pressed && changedByUser) {
+                    changedByUser = false
+                    HeadphoneVolumeService.setLimit(value)
+                  }
+                }
+
+                background: Rectangle {
+                  x: connectionLimitSlider.leftPadding
+                  y: connectionLimitSlider.topPadding
+                    + connectionLimitSlider.availableHeight / 2 - height / 2
+                  width: connectionLimitSlider.availableWidth
+                  height: 4
+                  radius: Theme.pillRadius
+                  color: Theme.surfaceContainerHighest
+
+                  Rectangle {
+                    width: connectionLimitSlider.visualPosition * parent.width
+                    height: parent.height
+                    radius: Theme.pillRadius
+                    color: Theme.primary
+                  }
+                }
+
+                handle: Rectangle {
+                  x: connectionLimitSlider.leftPadding
+                    + connectionLimitSlider.visualPosition
+                      * (connectionLimitSlider.availableWidth - width)
+                  y: connectionLimitSlider.topPadding
+                    + connectionLimitSlider.availableHeight / 2 - height / 2
+                  implicitWidth: 14
+                  implicitHeight: 14
+                  radius: Theme.pillRadius
+                  color: Theme.primary
+                  border.width: 1
+                  border.color: Theme.primaryText
+                }
+              }
+
+              Text {
+                width: parent.width
+                text: HeadphoneVolumeService.statusMessage
+                color: HeadphoneVolumeService.errorMessage
+                  ? Theme.error : Theme.widgetInactiveIconColor
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall - 2
+                wrapMode: Text.WordWrap
+              }
+
+              Text {
+                width: parent.width
+                text: "Applying changes briefly restarts WirePlumber."
+                color: Theme.widgetInactiveIconColor
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall - 2
+                wrapMode: Text.WordWrap
+                visible: HeadphoneVolumeService.ruleInstalled
               }
             }
 
@@ -1777,7 +2207,168 @@ BasePill {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall - 1
           }
+
+        Rectangle {
+          width: parent.width
+          height: diagnosticsColumn.implicitHeight + Theme.spaceM * 2
+          radius: Theme.cornerRadius
+          color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
+
+          Column {
+            id: diagnosticsColumn
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            spacing: Theme.spaceM
+
+            Column {
+              width: parent.width
+              spacing: Theme.spaceXS
+
+              Text {
+                width: parent.width
+                text: qsTr("Diagnostics")
+                color: Theme.widgetTextColor
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeMedium
+                font.weight: Font.DemiBold
+              }
+
+              Text {
+                width: parent.width
+                text: qsTr("Shortcut bindings and their current status.")
+                color: Theme.surfaceVariantText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                wrapMode: Text.Wrap
+              }
+            }
+
+            Repeater {
+              model: [
+                { id: "wallpaper", label: qsTr("Wallpaper switcher") },
+                { id: "screenshot", label: qsTr("Screenshot capture") },
+                { id: "window-switcher", label: qsTr("Window switcher (Alt-Tab)") }
+              ]
+
+              delegate: Column {
+                required property var modelData
+                width: diagnosticsColumn.width
+                spacing: Theme.spaceXS
+
+                Text {
+                  width: parent.width
+                  text: modelData.label
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  font.weight: Font.DemiBold
+                }
+
+                Text {
+                  width: parent.width
+                  text: qsTr("Shortcut: %1")
+                    .arg(root.shortcutPendingValue(modelData.id))
+                  color: Theme.surfaceText
+                  font.family: Theme.monoFontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  width: parent.width
+                  text: root.shortcutStatusValue(modelData.id)
+                  color: root.shortcutStatusIsError(modelData.id)
+                    ? Theme.error : Theme.surfaceVariantText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  wrapMode: Text.Wrap
+                }
+
+                Row {
+                  width: parent.width
+                  spacing: Theme.spaceS
+
+                  Rectangle {
+                    width: (parent.width - parent.spacing) / 2
+                    height: Theme.spaceXL
+                    radius: Theme.hoverRadius
+                    color: recordShortcutMouse.containsMouse
+                      ? Theme.withAlpha(Theme.surfaceText, 0.12)
+                      : "transparent"
+
+                    Text {
+                      anchors.fill: parent
+                      text: root.shortcutCaptureActive(modelData.id)
+                        ? qsTr("Press a shortcut…") : qsTr("Record shortcut")
+                      color: Theme.surfaceText
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      horizontalAlignment: Text.AlignHCenter
+                      verticalAlignment: Text.AlignVCenter
+                      elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                      id: recordShortcutMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      onClicked: root.beginShortcutCapture(modelData.id)
+                    }
+                  }
+
+                  Rectangle {
+                    width: (parent.width - parent.spacing) / 2
+                    height: Theme.spaceXL
+                    radius: Theme.hoverRadius
+                    color: applyShortcutMouse.containsMouse
+                      ? Theme.withAlpha(Theme.primary, 0.22) : Theme.primary
+                    opacity: root.shortcutBusy(modelData.id) ? 0.55 : 1
+
+                    Text {
+                      anchors.fill: parent
+                      text: qsTr("Apply shortcut")
+                      color: Theme.primaryText
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      font.weight: Font.DemiBold
+                      horizontalAlignment: Text.AlignHCenter
+                      verticalAlignment: Text.AlignVCenter
+                      elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                      id: applyShortcutMouse
+                      anchors.fill: parent
+                      enabled: !root.shortcutBusy(modelData.id)
+                      hoverEnabled: true
+                      onClicked: root.applyShortcut(modelData.id)
+                    }
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  visible: modelData.id === "window-switcher"
+                  text: qsTr("Hold Alt to keep switching; Shift reverses direction.")
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              text: qsTr("Bindings are checked against Hyprland and its Lua config before applying.")
+              color: Theme.widgetInactiveIconColor
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall - 1
+              wrapMode: Text.Wrap
+            }
+          }
         }
+      }
       }
     }
   }
@@ -1820,6 +2411,10 @@ BasePill {
     root.activeQuickSection = root.activeQuickSection === section ? "" : section
     if (root.wifiDevice)
       root.wifiDevice.scannerEnabled = root.panelOpen && root.activeQuickSection === "wifi"
+    if (root.activeQuickSection === "wifi")
+      Qt.callLater(root.checkWifiConnectivity)
+    if (root.activeQuickSection === "bluetooth")
+      Qt.callLater(root.refreshBluetoothAudioInfo)
     if (root.adapter)
       root.adapter.discovering = root.panelOpen && root.activeQuickSection === "bluetooth"
   }
