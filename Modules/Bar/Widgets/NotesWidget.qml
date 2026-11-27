@@ -280,14 +280,11 @@ BasePill {
   }
 
   function nvimEditorContentWidth() {
+    const viewportWidth = editorTextFlickable.width
     if (root.nvimWrapEnabled())
-      return editorFlickable.width
-    const lines = NotesService.currentText.split("\n")
-    const widestLine = lines.reduce((widest, line) =>
-      Math.max(widest, Array.from(line).length), 0)
-    return Math.max(editorFlickable.width,
-      widestLine * editorWidthMetrics.advanceWidth + lineNumbers.width
-        + editorRow.spacing + noteEditor.leftPadding + noteEditor.rightPadding)
+      return viewportWidth
+    return Math.max(viewportWidth,
+      nvimWidthMeasure.contentWidth + noteEditor.leftPadding + noteEditor.rightPadding)
   }
 
   function nvimLineNumberText(row) {
@@ -485,7 +482,7 @@ BasePill {
       root.nvimSelectionRects =
         root.buildNvimSelectionRects(root.nvimSelections)
       if (state.resetHorizontalViewport)
-        editorFlickable.contentX = 0
+        editorTextFlickable.contentX = 0
       if (state.preserveViewport)
         editorFlickable.contentY = state.previousContentY
       else
@@ -660,15 +657,20 @@ BasePill {
   }
 
   TextMetrics {
-    id: editorWidthMetrics
-    font: noteEditor.font
-    text: "M"
-  }
-
-  TextMetrics {
     id: spaceMetrics
     font: noteEditor.font
     text: " "
+  }
+
+  TextEdit {
+    id: nvimWidthMeasure
+    visible: false
+    width: editorTextFlickable.width
+    text: NotesService.currentText
+    font: noteEditor.font
+    tabStopDistance: noteEditor.tabStopDistance
+    wrapMode: TextEdit.NoWrap
+    textFormat: TextEdit.PlainText
   }
 
   TextMetrics {
@@ -1219,10 +1221,9 @@ BasePill {
             anchors.margins: 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            contentWidth: editorRow.width
+            contentWidth: width
             contentHeight: editorRow.height
-            flickableDirection: root.nvimWrapEnabled()
-              ? Flickable.VerticalFlick : Flickable.HorizontalAndVerticalFlick
+            flickableDirection: Flickable.VerticalFlick
             onContentYChanged: nvimHighlightRangeTimer.restart()
             onContentHeightChanged: nvimHighlightRangeTimer.restart()
             onHeightChanged: nvimHighlightRangeTimer.restart()
@@ -1235,14 +1236,19 @@ BasePill {
               const cursor = noteEditor.cursorRectangle
               const visibleTop = contentY
               const visibleBottom = contentY + height
-              const visibleLeft = contentX + lineNumbers.width + editorRow.spacing
-              const visibleRight = contentX + width
-              const cursorLeft = cursor.x + lineNumbers.width + editorRow.spacing
-              if (cursorLeft < visibleLeft)
-                contentX = Math.max(0, cursorLeft)
-              else if (cursorLeft + cursor.width > visibleRight)
-                contentX = Math.max(0, Math.min(contentWidth - width,
-                  cursorLeft + cursor.width - width))
+              const horizontalMargin = Math.min(spaceMetrics.advanceWidth * 2,
+                Math.max(0, editorTextFlickable.width) / 3)
+              const visibleLeft = editorTextFlickable.contentX + horizontalMargin
+              const visibleRight = editorTextFlickable.contentX
+                + editorTextFlickable.width - horizontalMargin
+              if (cursor.x < visibleLeft)
+                editorTextFlickable.contentX = Math.max(0,
+                  cursor.x - horizontalMargin)
+              else if (cursor.x + cursor.width > visibleRight)
+                editorTextFlickable.contentX = Math.max(0,
+                  Math.min(editorTextFlickable.contentWidth - editorTextFlickable.width,
+                    cursor.x + cursor.width + horizontalMargin
+                      - editorTextFlickable.width))
               if (cursor.y < visibleTop)
                 contentY = Math.max(0, cursor.y)
               else if (cursor.y + cursor.height > visibleBottom)
@@ -1251,7 +1257,7 @@ BasePill {
 
             Row {
               id: editorRow
-              width: root.nvimEditorContentWidth()
+              width: editorFlickable.width
               height: Math.max(editorFlickable.height, noteEditor.contentHeight + 24)
               spacing: 8
 
@@ -1302,124 +1308,136 @@ BasePill {
                 }
               }
 
-              TextArea {
-                id: noteEditor
+              Flickable {
+                id: editorTextFlickable
                 width: parent.width - lineNumbers.width - parent.spacing
                 height: parent.height
-                text: NotesService.nvimAvailable
-                  ? root.nvimDisplayText : NotesService.currentText
-                enabled: NotesService.ready && !NotesService.nvimStarting
-                readOnly: NotesService.nvimAvailable
-                cursorVisible: NotesService.nvimAvailable
-                  && (activeFocus || root.nvimCommandMode)
-                cursorDelegate: Rectangle {
-                  width: root.nvimModeUsesBlockCursor()
-                    ? Math.max(2, noteEditor.font.pixelSize * 0.6)
-                    : 2
-                  height: root.nvimModeUsesBlockCursor()
-                    ? noteEditor.font.pixelSize * 1.35
-                    : noteEditor.cursorRectangle.height
-                  color: root.nvimModeUsesBlockCursor()
-                    ? Theme.withAlpha(Theme.primary, 0.55)
-                    : Theme.primary
-                }
-                color: Theme.widgetTextColor
-                placeholderText: qsTr("Start typing your notes here...")
-                placeholderTextColor: Theme.widgetInactiveIconColor
-                font.family: Theme.monoFontFamily
-                font.pixelSize: Theme.fontSizeMedium
-                tabStopDistance: spaceMetrics.advanceWidth
-                  * (Number(NotesService.nvimEditorOptions.tabstop) || 8)
-                wrapMode: root.nvimWrapEnabled() ? TextEdit.Wrap : TextEdit.NoWrap
-                selectByMouse: true
-                selectByKeyboard: true
-                textFormat: NotesService.nvimAvailable
-                  ? TextEdit.RichText : TextEdit.PlainText
-                leftPadding: 4
-                rightPadding: 8
-                topPadding: 8
-                bottomPadding: 8
-                background: Item {
-                  clip: true
-                  Rectangle {
-                    readonly property int cursorPosition:
-                      root.editorTextPosition(NotesService.nvimRow, 0)
-                    readonly property rect cursorRect:
-                      noteEditor.positionToRectangle(cursorPosition)
-                    visible: NotesService.nvimAvailable
-                      && Boolean(NotesService.nvimEditorOptions.cursorline)
-                    x: 0
-                    y: cursorRect.y
-                    width: noteEditor.width
-                    height: cursorRect.height
-                    color: Theme.withAlpha(Theme.primary, 0.08)
-                  }
-                  Repeater {
-                    model: root.nvimSelectionRects
-                    delegate: Rectangle {
-                      visible: NotesService.nvimAvailable
-                      x: modelData.x
-                      y: modelData.y
-                      width: modelData.width
-                      height: modelData.height
-                      color: Theme.withAlpha(Theme.primary, 0.3)
-                    }
-                  }
-                }
-                Repeater {
-                  model: root.nvimCursors
-                  delegate: Rectangle {
-                    readonly property int textPosition:
-                      root.editorTextPosition(modelData.row, modelData.column)
-                    readonly property rect cursorRect:
-                      noteEditor.positionToRectangle(textPosition)
-                    visible: NotesService.nvimAvailable
-                      && (noteEditor.activeFocus || root.nvimCommandMode)
-                    x: cursorRect.x
-                    y: cursorRect.y
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: noteEditor.width
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                interactive: !root.nvimWrapEnabled()
+
+                TextArea {
+                  id: noteEditor
+                  width: root.nvimEditorContentWidth()
+                  height: editorTextFlickable.height
+                  text: NotesService.nvimAvailable
+                    ? root.nvimDisplayText : NotesService.currentText
+                  enabled: NotesService.ready && !NotesService.nvimStarting
+                  readOnly: NotesService.nvimAvailable
+                  cursorVisible: NotesService.nvimAvailable
+                    && (activeFocus || root.nvimCommandMode)
+                  cursorDelegate: Rectangle {
                     width: root.nvimModeUsesBlockCursor()
                       ? Math.max(2, noteEditor.font.pixelSize * 0.6)
                       : 2
                     height: root.nvimModeUsesBlockCursor()
-                      ? cursorRect.height
+                      ? noteEditor.font.pixelSize * 1.35
                       : noteEditor.cursorRectangle.height
                     color: root.nvimModeUsesBlockCursor()
                       ? Theme.withAlpha(Theme.primary, 0.55)
                       : Theme.primary
                   }
-                }
-                onTextChanged: {
-                  if (!NotesService.nvimAvailable)
-                    NotesService.editCurrentText(text)
-                  else if (root.pendingNvimCursor) {
-                    const state = root.pendingNvimCursor
-                    root.pendingNvimCursor = null
-                    root.scheduleNvimCursorUpdate(state)
+                  color: Theme.widgetTextColor
+                  placeholderText: qsTr("Start typing your notes here...")
+                  placeholderTextColor: Theme.widgetInactiveIconColor
+                  font.family: Theme.monoFontFamily
+                  font.pixelSize: Theme.fontSizeMedium
+                  tabStopDistance: spaceMetrics.advanceWidth
+                    * (Number(NotesService.nvimEditorOptions.tabstop) || 8)
+                  wrapMode: root.nvimWrapEnabled() ? TextEdit.Wrap : TextEdit.NoWrap
+                  selectByMouse: true
+                  selectByKeyboard: true
+                  textFormat: NotesService.nvimAvailable
+                    ? TextEdit.RichText : TextEdit.PlainText
+                  leftPadding: 4
+                  rightPadding: 8
+                  topPadding: 8
+                  bottomPadding: 8
+                  background: Item {
+                    clip: true
+                    Rectangle {
+                      readonly property int cursorPosition:
+                        root.editorTextPosition(NotesService.nvimRow, 0)
+                      readonly property rect cursorRect:
+                        noteEditor.positionToRectangle(cursorPosition)
+                      visible: NotesService.nvimAvailable
+                        && Boolean(NotesService.nvimEditorOptions.cursorline)
+                      x: 0
+                      y: cursorRect.y
+                      width: noteEditor.width
+                      height: cursorRect.height
+                      color: Theme.withAlpha(Theme.primary, 0.08)
+                    }
+                    Repeater {
+                      model: root.nvimSelectionRects
+                      delegate: Rectangle {
+                        visible: NotesService.nvimAvailable
+                        x: modelData.x
+                        y: modelData.y
+                        width: modelData.width
+                        height: modelData.height
+                        color: Theme.withAlpha(Theme.primary, 0.3)
+                      }
+                    }
                   }
-                }
-                onCursorPositionChanged: {
-                  if (!root.applyingNvimState)
-                    editorFlickable.ensureCursorVisible()
-                  if (!root.applyingNvimState)
-                    root.sendNvimCursor(cursorPosition)
-                }
-                onCursorRectangleChanged: {
-                  if (!root.preservingNvimViewport && !root.applyingNvimState)
-                    editorFlickable.ensureCursorVisible()
-                }
-                onContentHeightChanged: {
-                  if (!root.applyingNvimState)
-                    editorFlickable.ensureCursorVisible()
-                }
-                onWidthChanged: Qt.callLater(function() {
-                  root.nvimSelectionRects =
-                    root.buildNvimSelectionRects(root.nvimSelections)
-                  nvimHighlightRangeTimer.restart()
-                })
-                onHeightChanged: nvimHighlightRangeTimer.restart()
+                  Repeater {
+                    model: root.nvimCursors
+                    delegate: Rectangle {
+                      readonly property int textPosition:
+                        root.editorTextPosition(modelData.row, modelData.column)
+                      readonly property rect cursorRect:
+                        noteEditor.positionToRectangle(textPosition)
+                      visible: NotesService.nvimAvailable
+                        && (noteEditor.activeFocus || root.nvimCommandMode)
+                      x: cursorRect.x
+                      y: cursorRect.y
+                      width: root.nvimModeUsesBlockCursor()
+                        ? Math.max(2, noteEditor.font.pixelSize * 0.6)
+                        : 2
+                      height: root.nvimModeUsesBlockCursor()
+                        ? cursorRect.height
+                        : noteEditor.cursorRectangle.height
+                      color: root.nvimModeUsesBlockCursor()
+                        ? Theme.withAlpha(Theme.primary, 0.55)
+                        : Theme.primary
+                    }
+                  }
+                  onTextChanged: {
+                    if (!NotesService.nvimAvailable)
+                      NotesService.editCurrentText(text)
+                    else if (root.pendingNvimCursor) {
+                      const state = root.pendingNvimCursor
+                      root.pendingNvimCursor = null
+                      root.scheduleNvimCursorUpdate(state)
+                    }
+                  }
+                  onCursorPositionChanged: {
+                    if (!root.applyingNvimState)
+                      editorFlickable.ensureCursorVisible()
+                    if (!root.applyingNvimState)
+                      root.sendNvimCursor(cursorPosition)
+                  }
+                  onCursorRectangleChanged: {
+                    if (!root.preservingNvimViewport && !root.applyingNvimState)
+                      editorFlickable.ensureCursorVisible()
+                  }
+                  onContentHeightChanged: {
+                    if (!root.applyingNvimState)
+                      editorFlickable.ensureCursorVisible()
+                  }
+                  onWidthChanged: Qt.callLater(function() {
+                    root.nvimSelectionRects =
+                      root.buildNvimSelectionRects(root.nvimSelections)
+                    nvimHighlightRangeTimer.restart()
+                  })
+                  onHeightChanged: nvimHighlightRangeTimer.restart()
 
-                Keys.priority: Keys.BeforeItem
-                Keys.onPressed: event => root.handleEditorKey(event)
+                  Keys.priority: Keys.BeforeItem
+                  Keys.onPressed: event => root.handleEditorKey(event)
+                  }
               }
             }
           }
