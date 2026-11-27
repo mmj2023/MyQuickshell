@@ -25,6 +25,10 @@ Singleton {
   readonly property bool busy: requestState !== "idle" && requestState !== "failed"
 
   readonly property var adapter: Bluetooth.defaultAdapter
+  property bool wpexecChecked: false
+  property bool wpexecAvailable: false
+  property var deviceCodecInfo: ({})
+  property var pendingCodecDevices: []
 
   Process {
     id: btctl
@@ -55,6 +59,37 @@ Singleton {
     interval: 90000
     running: root.busy
     onTriggered: root.cancelPairing()
+  }
+
+  Process {
+    id: detectWpexec
+    running: false
+    command: ["sh", "-c", "command -v wpexec"]
+
+    onExited: function(exitCode) {
+      root.wpexecAvailable = exitCode === 0
+      root.wpexecChecked = true
+      root.startNextCodecQuery()
+    }
+  }
+
+  Process {
+    id: codecQuery
+
+    property string deviceAddress: ""
+    property string outputText: ""
+
+    command: ["wpexec", Quickshell.shellDir + "/tools/bluetooth-codec.lua", "{}"]
+    stdout: SplitParser {
+      splitMarker: "\n"
+      onRead: data => codecQuery.outputText += data + "\n"
+    }
+    onExited: function(exitCode) {
+      root.finishCodecQuery(codecQuery.deviceAddress, codecQuery.outputText, exitCode === 0)
+      codecQuery.deviceAddress = ""
+      codecQuery.outputText = ""
+      root.startNextCodecQuery()
+    }
   }
 
   QtObject {
@@ -91,6 +126,147 @@ Singleton {
       return
     root.requestName = device.name || device.deviceName || ""
     controller.start(address)
+  }
+
+  function isAudioDevice(device) {
+    if (!device)
+      return false
+    const name = String(device.name || device.deviceName || "").toLowerCase()
+    const icon = String(device.icon || "").toLowerCase()
+    return ["headset", "headphone", "audio", "speaker", "airpod", "arctis"]
+      .some(keyword => name.includes(keyword) || icon.includes(keyword))
+  }
+
+  function codecInfoFor(device) {
+    if (!device || !device.address || !root.isAudioDevice(device))
+      return null
+    return root.deviceCodecInfo[String(device.address).toUpperCase()] || {
+      status: "idle",
+      profile: "",
+      codec: ""
+    }
+  }
+
+  function updateCodecInfo(address, value) {
+    if (!address)
+      return
+    const next = Object.assign({}, root.deviceCodecInfo)
+    next[address] = value
+    root.deviceCodecInfo = next
+  }
+
+  function refreshDeviceCodec(device, force) {
+    if (!device || !device.connected || !device.address || !root.isAudioDevice(device))
+      return
+
+    const address = String(device.address).toUpperCase()
+    const current = root.deviceCodecInfo[address]
+    if (!force && current
+        && (current.status === "loading" || current.status === "ready" || current.status === "unavailable"))
+      return
+
+    if (codecQuery.running) {
+      if (codecQuery.deviceAddress !== address
+          && !root.pendingCodecDevices.some(item => String(item.address).toUpperCase() === address)) {
+        root.pendingCodecDevices = root.pendingCodecDevices.concat([device])
+        root.updateCodecInfo(address, { status: "loading", profile: "", codec: "" })
+      }
+      return
+    }
+
+    root.updateCodecInfo(address, { status: "loading", profile: "", codec: "" })
+    if (!root.wpexecChecked) {
+      if (!root.pendingCodecDevices.some(item => String(item.address).toUpperCase() === address))
+        root.pendingCodecDevices = root.pendingCodecDevices.concat([device])
+      if (!detectWpexec.running)
+        detectWpexec.running = true
+      return
+    }
+
+    if (!root.wpexecAvailable) {
+      root.updateCodecInfo(address, { status: "unavailable", profile: "", codec: "" })
+      return
+    }
+    root.startCodecQuery(device)
+  }
+
+  function startNextCodecQuery() {
+    if (codecQuery.running || !root.wpexecChecked || root.pendingCodecDevices.length === 0)
+      return
+
+    const pending = root.pendingCodecDevices.slice()
+    const device = pending.shift()
+    root.pendingCodecDevices = pending
+    if (!device || !device.connected || !device.address) {
+      Qt.callLater(root.startNextCodecQuery)
+      return
+    }
+
+    const address = String(device.address).toUpperCase()
+    if (!root.wpexecAvailable) {
+      root.updateCodecInfo(address, { status: "unavailable", profile: "", codec: "" })
+      Qt.callLater(root.startNextCodecQuery)
+      return
+    }
+    root.startCodecQuery(device)
+  }
+
+  function startCodecQuery(device) {
+    const address = String(device.address).toUpperCase()
+    codecQuery.deviceAddress = address
+    codecQuery.outputText = ""
+    codecQuery.command = [
+      "wpexec",
+      Quickshell.shellDir + "/tools/bluetooth-codec.lua",
+      JSON.stringify({
+        device: "bluez_card." + address.replace(/:/g, "_")
+      })
+    ]
+    codecQuery.running = true
+  }
+
+  function finishCodecQuery(address, output, succeeded) {
+    if (!address)
+      return
+
+    const line = String(output || "").split(/\r?\n/)
+      .find(entry => entry.startsWith("PROFILE\t"))
+    if (!succeeded || !line) {
+      const noProfile = String(output || "").trim() === "NONE"
+      root.updateCodecInfo(address, {
+        status: noProfile ? "none" : "unavailable",
+        profile: "",
+        codec: ""
+      })
+      return
+    }
+
+    const fields = line.split("\t")
+    const profileName = fields[1] || ""
+    const description = fields.slice(2).join("\t")
+    const codecMatch = description.match(/\bcodec\s+([^,)]+)/i)
+    const profileCodec = profileName.match(/^(?:a2dp-sink|a2dp-source|headset-head-unit|headset-audio-gateway)-(.+)$/i)
+    const rawCodec = codecMatch ? codecMatch[1].trim()
+      : (profileCodec ? profileCodec[1] : "")
+    const names = {
+      SBC_XQ: "SBC XQ",
+      APTX: "aptX",
+      APTX_HD: "aptX HD",
+      APTX_ADAPTIVE: "aptX Adaptive",
+      MSBC: "mSBC",
+      LC3: "LC3"
+    }
+    const normalizedCodec = rawCodec.toUpperCase().replace(/[-\s]+/g, "_")
+    const codec = names[normalizedCodec]
+      || rawCodec.replace(/[_-]+/g, " ").toUpperCase()
+    const profile = description
+      ? description.replace(/,\s*codec\s+[^)]+/i, "").trim()
+      : profileName.replace(/[-_]+/g, " ")
+    root.updateCodecInfo(address, {
+      status: codec ? "ready" : "unavailable",
+      profile: profile,
+      codec: codec
+    })
   }
 
   // Resumes adapter discovery after a pairing session ends.
