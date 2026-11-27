@@ -67,7 +67,9 @@ Singleton {
   property bool shortcutStatusIsError: false
 
   readonly property string hyprlandConfigPath:
-    StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/hypr"
+    root.pathFromUrl(
+      StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/hypr"
+    )
   readonly property string source: root.sourceForTarget("global", null)
   readonly property string type: root.typeForTarget("global", null)
   readonly property var directories: SettingsData.wallpaperDirectories
