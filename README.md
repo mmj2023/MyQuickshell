@@ -106,10 +106,45 @@ relative (`:set nu relativenumber`).
 - **Hyprland integration:** `hyprctl` is used for workspace state and related
   compositor actions; those widgets are unavailable outside Hyprland. The
   Alt+Tab switcher uses Hyprland's dynamic Lua binding API and Quickshell's
-  native Wayland screencopy support. Wallpaper shortcut conflict checks also
-  read Lua config files under the XDG config directory using `find`; if the
-  config cannot be read or a bind expression cannot be resolved, the shortcut
-  is not changed.
+  native Wayland screencopy support. Applying wallpaper, screenshot, or
+  Alt+Tab shortcuts checks active binds and scans Lua config files under the
+  XDG config directory with `find`. If `find` or the config is unavailable, or
+  a conflict cannot be verified, the new shortcut is not installed; previously
+  saved shortcuts are restored directly on startup.
+- **Screenshot tool:** On Hyprland, `Super+Shift+S` opens a layer-shell
+  selector using Quickshell's Wayland screencopy support. The bar's Screenshot
+  button starts capture on left click and opens its settings on right click.
+  Choose region or full-display capture, with an optional 3-, 5-, or 10-second
+  delay. Region selection can be moved or resized with handles and nudged with
+  the arrow keys; the last region is remembered per display. The annotation
+  editor supports freehand, arrows, lines, a unified shape tool for boxes,
+  ovals, and configurable-sided polygons, marker, and editable text. Shapes can
+  be outlined, highlighted, or solid. It also supports object
+  selection/movement/deletion, plus an Erase tool that deletes touched items,
+  removes portions of annotations, or punches transparent holes in the
+  captured pixels. Adjustable stroke width, undo, redo, a pointer-following
+  magnifier, and themed ink colors are also available. Selected objects
+  can be moved with the arrow keys and removed with Delete; Ctrl+Z/Ctrl+Y
+  undo/redo. Save writes lossless WebP by default, with PNG and AVIF (AV1) also
+  selectable, under the XDG Pictures directory (`~/Pictures/Screenshots` by
+  default), or Save As opens a file picker. WebP encoding uses the optional
+  `cwebp` command and AVIF encoding uses optional `avifenc`; PNG remains
+  available without either encoder, and choosing an encoded format without its
+  encoder reports an error instead of silently changing formats. All three
+  formats preserve transparent erase holes.
+  The zoom magnifier shows the pointed pixel's HEX and RGBA values and Ctrl+Shift+C
+  copies them; this color readout requires optional ImageMagick `magick` and
+  `od` from coreutils. Without either, zoom remains available but color sampling
+  does not.
+  Escape cancels. The editor toolbar's Copy button and Ctrl+C copy the captured
+  region, or the full display if no region was selected; Ctrl+S saves it, and
+  Ctrl+Shift+S does both. Copying requires the optional `wl-copy` command from
+  `wl-clipboard`; without it, saving still works.
+  The screenshot capture shortcut is persisted and restored on startup.
+  Applying a new chord checks Hyprland's active binds and Lua config for
+  conflicts, using `find` for the config scan; if the check cannot complete,
+  the new shortcut is not installed. The selector requires a compositor and
+  Quickshell build that support monitor screencopy and `wlr-layer-shell`.
 - **Bar backdrop blur (optional):** The bar's Blur option marks the bar surface
   as a blur region through Quickshell's Wayland background-effect support. The
   compositor must support `ext-background-effect-v1`; when supported, the
@@ -206,6 +241,44 @@ relative (`:set nu relativenumber`).
   Wi-Fi signal, frequency, and transmit-rate details. If either tool is
   unavailable, Wi-Fi scanning and NetworkManager controls still work, while
   the affected live detail fields are omitted.
+- **Network connection management (optional):** `nmcli` from NetworkManager
+  lists saved connections and provides VPN and DNS controls. If it is
+  unavailable, those connection-management controls are unavailable; interface
+  details from `iproute2` and `iw` continue to work.
+- **Weather and online lyrics (optional):** `curl` fetches weather/location
+  data and remote lyrics. Without it, weather lookups are unavailable and
+  lyrics can only come from metadata embedded in the current track; the rest
+  of the shell and local playback continue to work.
+- **Captive Wi-Fi sign-in (optional):** When NetworkManager connectivity
+  checks are enabled, Quick Settings detects captive portals and offers a
+  sign-in action. It opens the plain-HTTP connectivity-check URL in the
+  system's default browser so the network can redirect to its login page. If
+  connectivity checks are unavailable or disabled, the action remains
+  available for manual sign-in on connected Wi-Fi networks. A working system
+  URL handler/browser is required; the shell does not depend on Omarchy's
+  portal helper.
+- **Bluetooth pairing (optional):** Pairing, trust, and connection prompts use
+  `bluetoothctl` from BlueZ. Without it, Quickshell's Bluetooth device
+  discovery and status remain available, but pairing through the shell does
+  not work.
+- **Bluetooth audio profile details (optional):** `wpexec` from WirePlumber
+  reads the active PipeWire Bluetooth profile so Quick Settings can show the
+  negotiated codec and profile. If `wpexec` is unavailable or no active audio
+  profile is exposed, the rest of the Bluetooth device details remain
+  available and the codec fields report that status.
+- **Hyprland Quick Settings tools (optional):** `hyprpicker` samples a color
+  from the screen; without it, screen sampling is unavailable, but the
+  in-shell color picker remains available. `hyprsunset` provides the
+  night-temperature control; without it, that control reports that the
+  feature is unavailable.
+- **Headphone connection volume rule (optional):** WirePlumber 0.5 applies a
+  one-time volume adjustment when wired or Bluetooth headphones connect. The
+  Sound settings offer first-use setup only if the matching per-user rule is
+  absent; the limit and enable switch are configurable there. Installing or
+  changing the rule updates only the user's WirePlumber files and restarts the
+  user service through `systemctl --user` after confirmation. Without
+  WirePlumber or a working systemd user service, regular volume controls
+  continue to work, but the connection rule is unavailable.
 - **Neovim Notes backend (optional dependencies):**
   - `nvim` (Neovim executable) runs as a headless embedded child process.
   - Python 3 runs the repository's `Services/NotesNvimBridge.py` adapter.

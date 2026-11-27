@@ -86,6 +86,16 @@ default control style does not match the shell theme. For every such control:
 - Keep UI widgets declarative and put compositor/system integration in
   `Services/`.
 
+## Learning from corrections
+
+- Across coding agents and tools, when a user rejects an approach or points
+  out a better design, reassess the root cause against project standards
+  before continuing.
+- After resolving the issue, follow the global
+  `~/dotfiles/agent-guidance/skills/solution-correction-retrospective/SKILL.md`
+  to consider whether a reusable skill improvement should be proposed. Ask
+  permission before creating or changing a skill.
+
 ## GitHub tooling
 
 - A GitHub MCP server is configured (`tools.github.*` in OpenCode Code Mode).
