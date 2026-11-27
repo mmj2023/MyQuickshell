@@ -28,6 +28,7 @@ BasePill {
   property var nvimHighlights: []
   property string nvimDisplayText: ""
   property string nvimDisplaySourceText: ""
+  property var nvimDisplayWrapOption: null
   property string nvimDisplayHighlightKey: ""
   property string nvimDisplaySearchHighlightKey: ""
   property var nvimLineStarts: [0]
@@ -289,20 +290,17 @@ BasePill {
         + editorRow.spacing + noteEditor.leftPadding + noteEditor.rightPadding)
   }
 
-  function nvimLineNumberText() {
-    const count = Math.max(1, NotesService.currentText.split("\n").length)
+  function nvimLineNumberText(row) {
     if (!NotesService.nvimAvailable)
-      return Array.from({ length: count }, (_, index) => String(index + 1)).join("\n")
+      return String(row + 1)
 
     const options = NotesService.nvimEditorOptions
     const numbers = Boolean(options.number)
     const relative = Boolean(options.relativenumber)
     const cursorRow = NotesService.nvimRow
-    return Array.from({ length: count }, (_, index) => {
-      if (relative && (index !== cursorRow || !numbers))
-        return String(Math.abs(index - cursorRow))
-      return numbers ? String(index + 1) : ""
-    }).join("\n")
+    if (relative && (row !== cursorRow || !numbers))
+      return String(Math.abs(row - cursorRow))
+    return numbers ? String(row + 1) : ""
   }
 
   function nvimModeLabel(mode) {
@@ -486,6 +484,8 @@ BasePill {
       noteEditor.cursorPosition = root.editorTextPosition(state.row, state.column)
       root.nvimSelectionRects =
         root.buildNvimSelectionRects(root.nvimSelections)
+      if (state.resetHorizontalViewport)
+        editorFlickable.contentX = 0
       if (state.preserveViewport)
         editorFlickable.contentY = state.previousContentY
       else
@@ -719,6 +719,8 @@ BasePill {
       root.nvimCursors = cursors || []
       root.nvimSelections = selections || []
       const sourceText = String(text)
+      const wrapEnabled = root.nvimWrapEnabled()
+      const wrapChanged = root.nvimDisplayWrapOption !== wrapEnabled
       const nextHighlights = highlights || []
       const highlightKey = JSON.stringify(nextHighlights)
       const nextSearchHighlights = NotesService.nvimSearchHighlights || []
@@ -732,15 +734,18 @@ BasePill {
         column: column,
         generation: ++root.nvimRenderGeneration,
         preserveViewport: preserveViewport,
+        resetHorizontalViewport: wrapChanged,
         previousContentY: previousContentY
       }
+      if (wrapChanged)
+        root.nvimDisplayWrapOption = wrapEnabled
       root.preservingNvimViewport = preserveViewport
       root.pendingNvimCursor = textChanged ? state : null
       if (textChanged) {
         root.nvimDisplaySourceText = sourceText
         root.updateNvimLineStarts(sourceText)
       }
-      if (textChanged || root.nvimDisplayHighlightKey !== highlightKey
+      if (textChanged || wrapChanged || root.nvimDisplayHighlightKey !== highlightKey
           || root.nvimDisplaySearchHighlightKey !== searchHighlightKey) {
         root.nvimHighlights = nextHighlights
         root.nvimDisplayHighlightKey = highlightKey
@@ -1250,23 +1255,51 @@ BasePill {
               height: Math.max(editorFlickable.height, noteEditor.contentHeight + 24)
               spacing: 8
 
-              Text {
+              Item {
                 id: lineNumbers
+                property int layoutGeneration: root.nvimRenderGeneration
                 visible: root.nvimLineNumbersEnabled()
                 width: visible
                   ? Math.max(32, String(NotesService.currentText.split("\n").length).length
                     * noteEditor.font.pixelSize * 0.68 + 8)
                   : 0
                 height: parent.height
-                topPadding: 8
-                text: root.nvimLineNumberText()
-                color: Theme.widgetInactiveIconColor
-                font.family: noteEditor.font.family
-                font.pixelSize: noteEditor.font.pixelSize
-                lineHeight: noteEditor.font.pixelSize * 1.35
-                lineHeightMode: Text.FixedHeight
-                horizontalAlignment: Text.AlignRight
-                verticalAlignment: Text.AlignTop
+                clip: true
+
+                Repeater {
+                  model: Math.max(1, NotesService.currentText.split("\n").length)
+
+                  delegate: Text {
+                    required property int index
+                    readonly property int layoutRevision: lineNumbers.layoutGeneration
+                    readonly property rect editorLineRect: {
+                      const revision = layoutRevision
+                      const editorText = noteEditor.text
+                      return noteEditor.positionToRectangle(
+                        root.editorTextPosition(index, 0))
+                    }
+                    readonly property bool sharesPreviousVisualRow: {
+                      if (index === 0)
+                        return false
+                      const previousRect = noteEditor.positionToRectangle(
+                        root.editorTextPosition(index - 1, 0))
+                      return editorLineRect.y <= previousRect.y
+                        + Math.max(1, editorLineRect.height * 0.5)
+                    }
+
+                    x: 0
+                    y: editorLineRect.y
+                    width: lineNumbers.width
+                    height: editorLineRect.height
+                    visible: !sharesPreviousVisualRow
+                    text: root.nvimLineNumberText(index)
+                    color: Theme.widgetInactiveIconColor
+                    font.family: noteEditor.font.family
+                    font.pixelSize: noteEditor.font.pixelSize
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                  }
+                }
               }
 
               TextArea {

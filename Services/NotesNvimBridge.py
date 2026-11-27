@@ -894,8 +894,10 @@ try:
     nvim = pynvim.attach("socket", path=socket_path)
     nvim.options["swapfile"] = False
     nvim.options["hlsearch"] = False
+    nvim.command("filetype plugin indent on")
     nvim.current.window.options["number"] = True
     nvim.current.window.options["relativenumber"] = True
+    nvim.current.window.options["wrap"] = True
     ui_nvim = pynvim.attach("socket", path=socket_path)
     ui_nvim.ui_attach(80, 24, rgb=True, ext_messages=True)
     ui_thread = threading.Thread(
