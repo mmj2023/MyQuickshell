@@ -14,6 +14,8 @@
 #define GPU_HASKELL_BINARY GPU_BUILD_DIR "/gpu-fdinfo-haskell"
 #define SYSTEM_STATS_BUILD_DIR "tools/system-stats/build"
 #define SYSTEM_STATS_BINARY SYSTEM_STATS_BUILD_DIR "/system-stats-c"
+#define NATIVE_INPUT_BUILD_DIR "NativeInput/build"
+#define NATIVE_INPUT_PLUGIN NATIVE_INPUT_BUILD_DIR "/libmyquickshell_native_input.so"
 
 static bool ensure_directories(const char *path) {
   char *copy = strdup(path);
@@ -103,6 +105,66 @@ static bool build_system_stats_collector(void) {
   return nob_cmd_run(&command);
 }
 
+static bool build_native_input_plugin(void) {
+  if (!command_in_path("pkg-config")) {
+    nob_log(NOB_INFO,
+        "pkg-config unavailable; skipping optional annotation input helper");
+    return true;
+  }
+
+  const char *output = NATIVE_INPUT_PLUGIN;
+  const char *inputs[] = {
+      "tools/annotation-input/native_input_plugin.cpp",
+      "tools/annotation-input/native_input_plugin.hpp",
+      "nob.c",
+      "nob.h"
+  };
+  int rebuild = nob_needs_rebuild(
+      output, inputs, sizeof(inputs) / sizeof(inputs[0]));
+  if (rebuild < 0)
+    return false;
+  if (rebuild == 0)
+    return true;
+  if (!ensure_directories(NATIVE_INPUT_BUILD_DIR))
+    return false;
+
+  const char *script =
+      "set -eu; "
+      "if ! pkg-config --exists Qt6Quick Qt6Qml; then "
+      "echo 'Qt6 Quick/QML development files unavailable; skipping optional annotation input helper' >&2; "
+      "exit 0; fi; "
+      "if [ ! -x \"$(pkg-config --variable=libdir Qt6Core)/qt6/moc\" ]; then "
+      "echo 'Qt6 moc unavailable; skipping optional annotation input helper' >&2; "
+      "exit 0; fi; "
+      "wayland_frame_support=''; "
+      "wayland_frame_include=''; "
+      "wayland_frame_cflags=''; "
+      "wayland_frame_libs=''; "
+      "if pkg-config --exists Qt6Gui Qt6WaylandClient wayland-client; then "
+      "qt_gui_versioned_include=\"$(pkg-config --variable=includedir Qt6Gui)/QtGui/$(pkg-config --modversion Qt6Gui)/QtGui\"; "
+      "if [ -f \"$qt_gui_versioned_include/qpa/qplatformnativeinterface.h\" ]; then "
+      "wayland_frame_support='-DMYQUICKSHELL_HAVE_WAYLAND_FRAME_CALLBACK'; "
+      "wayland_frame_include=\"-I$qt_gui_versioned_include\"; "
+      "wayland_frame_cflags=\"$(pkg-config --cflags Qt6WaylandClient wayland-client)\"; "
+      "wayland_frame_libs=\"$(pkg-config --libs Qt6WaylandClient wayland-client)\"; "
+      "else echo 'Qt 6 QPA headers unavailable; live zoom frame barrier disabled' >&2; fi; "
+      "else echo 'Qt 6 Wayland client development files unavailable; live zoom frame barrier disabled' >&2; fi; "
+      "\"$(pkg-config --variable=libdir Qt6Core)/qt6/moc\" "
+      "tools/annotation-input/native_input_plugin.hpp "
+      "-o " NATIVE_INPUT_BUILD_DIR "/native_input_plugin.moc.cpp; "
+      "c++ -std=c++17 -O2 -fPIC -shared -Wall -Wextra -Werror "
+      "-Itools/annotation-input "
+      "$(pkg-config --cflags Qt6Quick Qt6Qml Qt6Gui) "
+      "$wayland_frame_include $wayland_frame_cflags $wayland_frame_support "
+      "tools/annotation-input/native_input_plugin.cpp "
+      NATIVE_INPUT_BUILD_DIR "/native_input_plugin.moc.cpp "
+      "-o " NATIVE_INPUT_PLUGIN " "
+      "$(pkg-config --libs Qt6Quick Qt6Qml Qt6Gui) $wayland_frame_libs";
+  Nob_Cmd command = {0};
+  nob_cmd_append(&command, "sh", "-c", script);
+  return nob_cmd_run(&command);
+}
+
 static bool build_haskell_collector(void) {
   if (!command_in_path("ghc")) {
     nob_log(NOB_INFO, "GHC unavailable; skipping optional Haskell fallback");
@@ -131,6 +193,7 @@ static bool build_helpers(void) {
       && build_c_collector()
       && ensure_directories(SYSTEM_STATS_BUILD_DIR)
       && build_system_stats_collector()
+      && build_native_input_plugin()
       && build_haskell_collector();
 }
 
@@ -244,6 +307,8 @@ static bool collect_qml(Nob_Walk_Entry entry) {
 }
 
 static bool lint_qml(void) {
+  if (!build_native_input_plugin())
+    return false;
   Nob_File_Paths files = {0};
   if (!nob_walk_dir(".", collect_qml, .data = &files))
     return false;

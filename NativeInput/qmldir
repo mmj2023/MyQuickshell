@@ -1,0 +1,2 @@
+module NativeInput
+plugin myquickshell_native_input build

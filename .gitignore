@@ -6,4 +6,5 @@ file:*
 /nob.old
 /tools/gpu-probe/build/
 /tools/system-stats/build/
+/NativeInput/build/
 /build/
