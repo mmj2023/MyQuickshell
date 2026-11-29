@@ -35,6 +35,10 @@ BasePill {
     ) >= 0 ? SettingsData.screenshotFormat : "png"
     ScreenshotService.pendingShortcut = SettingsData.screenshotShortcut
       || ScreenshotService.defaultShortcut
+    ScreenshotService.pendingLiveAnnotationShortcut =
+      SettingsData.liveAnnotationShortcut || "SUPER + X"
+    ScreenshotService.pendingPassthroughShortcut =
+      SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
     root.pendingRememberRegion = SettingsData.screenshotRememberRegion
     root.pendingShowMagnifier = SettingsData.screenshotShowMagnifier
     root.pendingMagnifierSquare = SettingsData.screenshotMagnifierSquare
@@ -285,6 +289,148 @@ BasePill {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall - 1
             wrapMode: Text.Wrap
+          }
+        }
+
+        Repeater {
+          model: [
+            {
+              action: "liveAnnotation",
+              title: qsTr("Live annotation shortcut")
+            },
+            {
+              action: "passthrough",
+              title: qsTr("Pointer passthrough shortcut")
+            }
+          ]
+
+          delegate: Column {
+            required property var modelData
+            width: parent.width
+            spacing: Theme.spaceXS
+
+            function shortcutText() {
+              return modelData.action === "liveAnnotation"
+                ? ScreenshotService.pendingLiveAnnotationShortcut
+                : ScreenshotService.pendingPassthroughShortcut
+            }
+
+            function shortcutStatus() {
+              return modelData.action === "liveAnnotation"
+                ? ScreenshotService.liveAnnotationShortcutStatus
+                : ScreenshotService.passthroughShortcutStatus
+            }
+
+            Text {
+              width: parent.width
+              text: modelData.title
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+            }
+
+            Text {
+              width: parent.width
+              text: qsTr("Shortcut: %1").arg(parent.shortcutText())
+              color: Theme.surfaceText
+              font.family: Theme.monoFontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              width: parent.width
+              text: parent.shortcutStatus()
+              visible: text !== ""
+              color: text.startsWith(qsTr("Not applied"))
+                ? Theme.error : Theme.surfaceVariantText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              wrapMode: Text.Wrap
+            }
+
+            Row {
+              width: parent.width
+              spacing: Theme.spaceS
+
+              Rectangle {
+                width: (parent.width - parent.spacing) / 2
+                height: Theme.spaceXL
+                radius: Theme.hoverRadius
+                color: recordAuxShortcutMouse.containsMouse
+                  ? Theme.withAlpha(Theme.surfaceText, 0.12)
+                  : "transparent"
+
+                Text {
+                  anchors.fill: parent
+                  text: ScreenshotService.shortcutCaptureActive
+                    && ScreenshotService.shortcutCaptureAction
+                      === modelData.action
+                    ? qsTr("Press a shortcut…") : qsTr("Record shortcut")
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                  elide: Text.ElideRight
+                }
+
+                MouseArea {
+                  id: recordAuxShortcutMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  onClicked: {
+                    ScreenshotService.beginAuxiliaryShortcutCapture(
+                      modelData.action
+                    )
+                    shortcutConfigSurface.forceActiveFocus()
+                  }
+                }
+              }
+
+              Rectangle {
+                width: (parent.width - parent.spacing) / 2
+                height: Theme.spaceXL
+                radius: Theme.hoverRadius
+                color: applyAuxShortcutMouse.containsMouse
+                  ? Theme.withAlpha(Theme.primary, 0.22) : Theme.primary
+                opacity: ScreenshotService.shortcutCheckPending
+                  || ScreenshotService.shortcutApplyPending ? 0.55 : 1
+
+                Text {
+                  anchors.fill: parent
+                  text: qsTr("Apply shortcut")
+                  color: Theme.primaryText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  font.weight: Font.DemiBold
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                  elide: Text.ElideRight
+                }
+
+                MouseArea {
+                  id: applyAuxShortcutMouse
+                  anchors.fill: parent
+                  enabled: !ScreenshotService.shortcutCheckPending
+                    && !ScreenshotService.shortcutApplyPending
+                    && !ScreenshotService.shortcutCaptureActive
+                  hoverEnabled: true
+                  onClicked: ScreenshotService.applyAuxiliaryShortcut(
+                    modelData.action
+                  )
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              text: qsTr("Conflicts are left unapplied; the current Hyprland bind is preserved.")
+              color: Theme.widgetInactiveIconColor
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall - 1
+              wrapMode: Text.Wrap
+            }
           }
         }
 

@@ -412,6 +412,10 @@ BasePill {
       return WallpaperService.pendingShortcut
     if (shortcutId === "screenshot")
       return ScreenshotService.pendingShortcut
+    if (shortcutId === "live-annotation")
+      return ScreenshotService.pendingLiveAnnotationShortcut
+    if (shortcutId === "pointer-passthrough")
+      return ScreenshotService.pendingPassthroughShortcut
     return WindowSwitcherService.pendingShortcut
   }
 
@@ -420,6 +424,10 @@ BasePill {
       return WallpaperService.shortcutStatus
     if (shortcutId === "screenshot")
       return ScreenshotService.shortcutStatus
+    if (shortcutId === "live-annotation")
+      return ScreenshotService.liveAnnotationShortcutStatus
+    if (shortcutId === "pointer-passthrough")
+      return ScreenshotService.passthroughShortcutStatus
     return WindowSwitcherService.shortcutStatus
   }
 
@@ -428,6 +436,10 @@ BasePill {
       return WallpaperService.shortcutStatusIsError
     if (shortcutId === "screenshot")
       return ScreenshotService.shortcutStatusIsError
+    if (shortcutId === "live-annotation")
+      return ScreenshotService.liveAnnotationShortcutStatusIsError
+    if (shortcutId === "pointer-passthrough")
+      return ScreenshotService.passthroughShortcutStatusIsError
     return WindowSwitcherService.shortcutStatusIsError
   }
 
@@ -436,6 +448,12 @@ BasePill {
       return WallpaperService.shortcutCaptureActive
     if (shortcutId === "screenshot")
       return ScreenshotService.shortcutCaptureActive
+    if (shortcutId === "live-annotation")
+      return ScreenshotService.shortcutCaptureActive
+        && ScreenshotService.shortcutCaptureAction === "liveAnnotation"
+    if (shortcutId === "pointer-passthrough")
+      return ScreenshotService.shortcutCaptureActive
+        && ScreenshotService.shortcutCaptureAction === "passthrough"
     return WindowSwitcherService.shortcutCaptureActive
   }
 
@@ -443,7 +461,9 @@ BasePill {
     if (shortcutId === "wallpaper")
       return WallpaperService.shortcutCheckPending
         || WallpaperService.shortcutApplyPending
-    if (shortcutId === "screenshot")
+    if (shortcutId === "screenshot"
+        || shortcutId === "live-annotation"
+        || shortcutId === "pointer-passthrough")
       return ScreenshotService.shortcutCheckPending
         || ScreenshotService.shortcutApplyPending
     return WindowSwitcherService.shortcutCheckPending
@@ -456,6 +476,10 @@ BasePill {
       WallpaperService.beginShortcutCapture()
     else if (shortcutId === "screenshot")
       ScreenshotService.beginShortcutCapture()
+    else if (shortcutId === "live-annotation")
+      ScreenshotService.beginAuxiliaryShortcutCapture("liveAnnotation")
+    else if (shortcutId === "pointer-passthrough")
+      ScreenshotService.beginAuxiliaryShortcutCapture("passthrough")
     else
       WindowSwitcherService.beginShortcutCapture()
     settingsSurface.forceActiveFocus()
@@ -466,6 +490,10 @@ BasePill {
       WallpaperService.applyShortcut()
     else if (shortcutId === "screenshot")
       ScreenshotService.applyShortcut()
+    else if (shortcutId === "live-annotation")
+      ScreenshotService.applyAuxiliaryShortcut("liveAnnotation")
+    else if (shortcutId === "pointer-passthrough")
+      ScreenshotService.applyAuxiliaryShortcut("passthrough")
     else
       WindowSwitcherService.applyShortcut()
   }
@@ -2247,6 +2275,11 @@ BasePill {
               model: [
                 { id: "wallpaper", label: qsTr("Wallpaper switcher") },
                 { id: "screenshot", label: qsTr("Screenshot capture") },
+                { id: "live-annotation", label: qsTr("Live annotation") },
+                {
+                  id: "pointer-passthrough",
+                  label: qsTr("Pointer passthrough")
+                },
                 { id: "window-switcher", label: qsTr("Window switcher (Alt-Tab)") }
               ]
 

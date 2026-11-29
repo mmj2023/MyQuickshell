@@ -11,6 +11,22 @@ PanelWindow {
   id: root
 
   required property var targetScreen
+  readonly property bool liveThisScreen:
+    ScreenshotService.liveAnnotationActive
+    && String(root.targetScreen.name) === ScreenshotService.liveScreenName
+  readonly property bool liveSourceFrameScreen:
+    ScreenshotService.captureLiveSourcePath !== ""
+    && ScreenshotService.captureLiveSourceScreenName
+      === String(root.targetScreen.name)
+    && ScreenshotService.phase !== "idle"
+    && ScreenshotService.phase !== "delaying"
+  readonly property var captureSourceItem:
+    root.liveSourceFrameScreen ? liveSourceFrame : frozenFrame
+  readonly property var captureSourceSize:
+    root.captureSourceItem.sourceSize
+  readonly property bool captureSourceReady:
+    root.liveSourceFrameScreen
+      ? liveSourceFrame.status === Image.Ready : frozenFrame.hasContent
   readonly property bool selectingThisScreen:
     ScreenshotService.selectedScreen === root.targetScreen
   readonly property bool savingThisScreen:
@@ -19,9 +35,10 @@ PanelWindow {
     ["png", "webp", "avif"].indexOf(SettingsData.screenshotFormat) >= 0
       ? SettingsData.screenshotFormat : "png"
   readonly property bool dimCaptureBackground:
-    (ScreenshotService.phase === "select" && ScreenshotService.hasSelection)
-    || ScreenshotService.phase === "annotate"
-    || ScreenshotService.phase === "error"
+    !ScreenshotService.liveAnnotationActive
+    && ((ScreenshotService.phase === "select" && ScreenshotService.hasSelection)
+      || ScreenshotService.phase === "annotate"
+      || ScreenshotService.phase === "error")
   readonly property bool showToolbar: ScreenshotService.selectedScreen
     ? root.selectingThisScreen
     : root.targetScreen === Quickshell.screens[0]
@@ -33,21 +50,53 @@ PanelWindow {
     ? ScreenshotService.selectionWidth : 0
   readonly property real regionHeight: root.selectingThisScreen
     ? ScreenshotService.selectionHeight : 0
+  readonly property bool fullFrameSelected:
+    root.selectingThisScreen
+    && ScreenshotService.hasSelection
+    && root.regionX <= 0
+    && root.regionY <= 0
+    && root.regionWidth >= root.targetScreen.width
+    && root.regionHeight >= root.targetScreen.height
   property real pointerX: 0
   property real pointerY: 0
   property bool pointerInside: false
+  property real canvasZoom: 1
+  property real canvasPanX: 0
+  property real canvasPanY: 0
+  property real savedLiveCanvasZoom: 1
+  property real savedLiveCanvasPanX: 0
+  property real savedLiveCanvasPanY: 0
+  property bool hasSavedLiveCanvasZoom: false
+  property bool zoomSnapshotPending: false
+  property bool zoomSnapshotActive: false
+  property int zoomSnapshotCaptureStage: 0
+  property bool zoomSnapshotFrameSwapFallback: false
+  property real zoomSnapshotRequestedScale: 1
+  property real zoomSnapshotRequestedPanX: 0
+  property real zoomSnapshotRequestedPanY: 0
+  property real panStartX: 0
+  property real panStartY: 0
+  property real panStartOffsetX: 0
+  property real panStartOffsetY: 0
   property bool magnifierTextureCaptured: false
   property bool pixelSampleCapturePending: false
   property bool toolbarShown: true
   property bool annotationListOpen: false
   property bool toolbarMessageTooltipOpen: false
   property bool colorPickerOpen: false
+  property var nativeWindow: null
+  property bool liveSourceCaptureScheduled: false
+  property bool liveSourceCaptureWasFrozen: false
+  property bool liveSourceCaptureIncludesUi: false
+  property int liveSourceCaptureStage: 0
   property real pickerHue: 0
   property real pickerSaturation: 1
   property real pickerValue: 1
   property real pickerAlpha: 1
   property color pickerColor: Theme.primary
   property string pickerHexText: ""
+  property var suspendedLiveOverlayUiState: null
+  property var nativeInput: null
   readonly property var activeShapeAnnotation: {
     const index = ScreenshotService.activeAnnotationIndex
     if (ScreenshotService.annotationTool !== "select"
@@ -75,12 +124,203 @@ PanelWindow {
     root.activeShapeAnnotation
       ? Number(root.activeShapeAnnotation.polygonSides) || 5
       : ScreenshotService.polygonSides
+  readonly property real zoomedPointerX:
+    root.canvasPanX + root.pointerX * root.canvasZoom
+  readonly property real zoomedPointerY:
+    root.canvasPanY + root.pointerY * root.canvasZoom
+  readonly property bool nativeLiveZoomMode:
+    root.liveThisScreen
+    && ScreenshotService.liveAnnotationActive
+    && !ScreenshotService.freezeFrame
+  readonly property real zoomControlScale:
+    root.nativeLiveZoomMode
+      ? ScreenshotService.liveAnnotationZoomScale : root.canvasZoom
+  readonly property bool counterTransformHud:
+    root.nativeLiveZoomMode
+    && root.pointerInside
+    && !ScreenshotService.passthroughEnabled
+    && ScreenshotService.liveAnnotationZoomFactor > 1
+  readonly property real hudZoomFactor:
+    root.counterTransformHud
+      ? ScreenshotService.liveAnnotationZoomFactor : 1
+
+  function syncCanvasZoom() {
+    ScreenshotService.setZoomViewport(
+      root.targetScreen.name, root.width, root.height, root.canvasZoom,
+      root.canvasPanX, root.canvasPanY
+    )
+  }
+
+  function clampCanvasPan() {
+    root.canvasPanX = Math.min(0, Math.max(
+      root.width * (1 - root.canvasZoom), root.canvasPanX
+    ))
+    root.canvasPanY = Math.min(0, Math.max(
+      root.height * (1 - root.canvasZoom), root.canvasPanY
+    ))
+  }
+
+  function setCanvasZoom(value) {
+    const nextZoom = Math.max(1, Math.min(8, Number(value) || 1))
+    if (root.nativeLiveZoomMode) {
+      if (!root.pointerInside) {
+        ScreenshotService.message = qsTr(
+          "Move the pointer onto this display to use live zoom."
+        )
+        return
+      }
+      ScreenshotService.setLiveAnnotationZoomScale(nextZoom)
+      return
+    }
+    const currentZoom = root.zoomSnapshotPending
+      ? root.zoomSnapshotRequestedScale : root.canvasZoom
+    const currentPanX = root.zoomSnapshotPending
+      ? root.zoomSnapshotRequestedPanX : root.canvasPanX
+    const currentPanY = root.zoomSnapshotPending
+      ? root.zoomSnapshotRequestedPanY : root.canvasPanY
+    const ratio = nextZoom / currentZoom
+    const nextPanX = root.width / 2
+      - (root.width / 2 - currentPanX) * ratio
+    const nextPanY = root.height / 2
+      - (root.height / 2 - currentPanY) * ratio
+    if (root.zoomSnapshotPending) {
+      if (nextZoom <= 1) {
+        root.resetCanvasZoom()
+        return
+      }
+      root.zoomSnapshotRequestedScale = nextZoom
+      root.zoomSnapshotRequestedPanX = nextPanX
+      root.zoomSnapshotRequestedPanY = nextPanY
+      return
+    }
+    if (root.liveThisScreen && !ScreenshotService.freezeFrame
+        && !root.zoomSnapshotActive && nextZoom > 1) {
+      if ((!root.nativeInput && !root.loadNativeInputController())
+          || !root.nativeInput.supportsWaylandFrameCallbacks()) {
+        ScreenshotService.message = qsTr(
+          "Live zoom requires the native Wayland frame helper."
+        )
+        console.warn(
+          "ScreenshotOverlay: live zoom needs the native Wayland frame helper"
+        )
+        return
+      }
+      root.zoomSnapshotRequestedScale = nextZoom
+      root.zoomSnapshotRequestedPanX = nextPanX
+      root.zoomSnapshotRequestedPanY = nextPanY
+      root.zoomSnapshotPending = true
+      root.zoomSnapshotCaptureStage = 1
+      zoomSnapshotTimeout.restart()
+      Qt.callLater(root.beginZoomSnapshotCapture)
+      return
+    }
+    if (nextZoom <= 1)
+      root.zoomSnapshotActive = false
+    root.canvasPanX = nextPanX
+    root.canvasPanY = nextPanY
+    root.canvasZoom = nextZoom
+    root.clampCanvasPan()
+    root.syncCanvasZoom()
+  }
+
+  function beginZoomSnapshotCapture() {
+    if (!root.zoomSnapshotPending || root.zoomSnapshotCaptureStage !== 1)
+      return
+    const renderWindow = root.nativeWindow
+    if (!renderWindow) {
+      root.cancelZoomSnapshotCapture()
+      ScreenshotService.message = qsTr(
+        "Could not synchronize the clean zoom capture."
+      )
+      console.warn(
+        "ScreenshotOverlay: PanelWindow has no backing window"
+      )
+      return
+    }
+    if (!root.nativeInput.requestWaylandFrameCallback(renderWindow)) {
+      if (typeof root.nativeInput.cancelWaylandFrameCallback === "function")
+        root.nativeInput.cancelWaylandFrameCallback()
+      console.warn(
+        "ScreenshotOverlay: native frame callback unavailable; "
+          + "using the rendered-frame barrier"
+      )
+      root.zoomSnapshotFrameSwapFallback = true
+    } else {
+      root.zoomSnapshotFrameSwapFallback = false
+    }
+    root.zoomSnapshotCaptureStage = 2
+    renderWindow.update()
+  }
+
+  function captureZoomSnapshotFrame() {
+    if (!root.zoomSnapshotPending || root.zoomSnapshotCaptureStage !== 3)
+      return
+    root.zoomSnapshotCaptureStage = 4
+    Qt.callLater(function() {
+      if (root.zoomSnapshotPending && root.zoomSnapshotCaptureStage === 4)
+        frozenFrame.captureFrame()
+    })
+  }
+
+  function finishZoomSnapshotCapture() {
+    if (!root.zoomSnapshotPending || root.zoomSnapshotCaptureStage !== 4)
+      return
+    zoomSnapshotTimeout.stop()
+    root.zoomSnapshotPending = false
+    root.zoomSnapshotCaptureStage = 0
+    root.zoomSnapshotFrameSwapFallback = false
+    root.zoomSnapshotActive = true
+    root.canvasZoom = root.zoomSnapshotRequestedScale
+    root.canvasPanX = root.zoomSnapshotRequestedPanX
+    root.canvasPanY = root.zoomSnapshotRequestedPanY
+    root.clampCanvasPan()
+    root.syncCanvasZoom()
+  }
+
+  function cancelZoomSnapshotCapture() {
+    zoomSnapshotTimeout.stop()
+    if (root.nativeInput
+        && typeof root.nativeInput.cancelWaylandFrameCallback === "function")
+      root.nativeInput.cancelWaylandFrameCallback()
+    root.zoomSnapshotPending = false
+    root.zoomSnapshotCaptureStage = 0
+    root.zoomSnapshotFrameSwapFallback = false
+  }
+
+  function zoomCanvasBy(factor) {
+    if (root.nativeLiveZoomMode) {
+      root.setCanvasZoom(ScreenshotService.liveAnnotationZoomScale * factor)
+      return
+    }
+    const currentZoom = root.zoomSnapshotPending
+      ? root.zoomSnapshotRequestedScale : root.canvasZoom
+    root.setCanvasZoom(currentZoom * factor)
+  }
+
+  function resetCanvasZoom() {
+    root.cancelZoomSnapshotCapture()
+    if (root.nativeLiveZoomMode)
+      ScreenshotService.endLiveAnnotationZoom()
+    root.zoomSnapshotActive = false
+    root.canvasZoom = 1
+    root.canvasPanX = 0
+    root.canvasPanY = 0
+    root.syncCanvasZoom()
+  }
+
+  function cycleZoomExportMode() {
+    const modes = ["off", "native-crop", "scaled-frame"]
+    const currentIndex = modes.indexOf(ScreenshotService.zoomExportMode)
+    ScreenshotService.zoomExportMode =
+      modes[(currentIndex + 1 + modes.length) % modes.length]
+    ScreenshotService.zoomExportApplied = false
+  }
 
   function ensureCaptureFrame() {
     if (ScreenshotService.phase !== "select" || ScreenshotService.hasSelection)
       return true
     return ScreenshotService.selectFullScreen(
-      root.targetScreen, captureViewport, frozenFrame.sourceSize
+      root.targetScreen, captureViewport, root.captureSourceSize
     )
   }
 
@@ -96,6 +336,11 @@ PanelWindow {
       ScreenshotService.copyScreenshot()
   }
 
+  function copyCaptureText() {
+    if (root.ensureCaptureFrame())
+      ScreenshotService.copyScreenshotText()
+  }
+
   function saveCaptureFrame(copyToClipboard) {
     if (root.ensureCaptureFrame())
       ScreenshotService.confirm(copyToClipboard)
@@ -104,6 +349,154 @@ PanelWindow {
   function saveCaptureFrameAs(path) {
     if (root.ensureCaptureFrame())
       ScreenshotService.confirmSaveAs(path)
+  }
+
+  function captureLiveScreenshotSource() {
+    if (!root.liveThisScreen || ScreenshotService.phase !== "annotate"
+        || root.liveSourceCaptureScheduled)
+      return
+    root.suspendedLiveOverlayUiState = {
+      toolbarShown: root.toolbarShown,
+      annotationListOpen: root.annotationListOpen,
+      toolbarMessageTooltipOpen: root.toolbarMessageTooltipOpen,
+      colorPickerOpen: root.colorPickerOpen,
+      pickerHue: root.pickerHue,
+      pickerSaturation: root.pickerSaturation,
+      pickerValue: root.pickerValue,
+      pickerAlpha: root.pickerAlpha,
+      pickerColor: root.pickerColor,
+      pickerHexText: root.pickerHexText,
+      colorHexInputText: colorHexInput.text,
+      colorHexInputFocused: colorHexInput.activeFocus,
+      pointerX: root.pointerX,
+      pointerY: root.pointerY,
+      pointerInside: root.pointerInside
+    }
+    root.liveSourceCaptureScheduled = true
+    liveSourceCaptureDelay.interval = 100
+    root.liveSourceCaptureWasFrozen = ScreenshotService.freezeFrame
+    root.liveSourceCaptureIncludesUi =
+      ScreenshotService.includeLiveAnnotationUiInScreenshot
+    if (root.liveSourceCaptureIncludesUi) {
+      if (!root.liveSourceCaptureWasFrozen)
+        ScreenshotService.freezeFrame = true
+      root.liveSourceCaptureStage = 1
+    } else {
+      if (!ScreenshotService.beginCleanLiveScreenshotSourceCapture(
+          root.liveSourceCaptureWasFrozen)) {
+        root.liveSourceCaptureScheduled = false
+        root.liveSourceCaptureStage = 0
+        root.suspendedLiveOverlayUiState = null
+        ScreenshotService.failLiveScreenshotSource("", qsTr(
+          "Could not capture a clean screenshot source."
+        ))
+        return
+      }
+      root.liveSourceCaptureStage = 1
+    }
+    liveSourceCaptureDelay.start()
+  }
+
+  function restoreSuspendedLiveOverlayUiState() {
+    const state = root.suspendedLiveOverlayUiState
+    if (!state)
+      return
+    root.suspendedLiveOverlayUiState = null
+    root.toolbarShown = state.toolbarShown
+    root.annotationListOpen = state.annotationListOpen
+    root.toolbarMessageTooltipOpen = state.toolbarMessageTooltipOpen
+    root.colorPickerOpen = state.colorPickerOpen
+    root.pickerHue = state.pickerHue
+    root.pickerSaturation = state.pickerSaturation
+    root.pickerValue = state.pickerValue
+    root.pickerAlpha = state.pickerAlpha
+    root.pickerColor = state.pickerColor
+    root.pickerHexText = state.pickerHexText
+    colorHexInput.text = state.colorHexInputText
+    root.pointerX = state.pointerX
+    root.pointerY = state.pointerY
+    root.pointerInside = state.pointerInside
+    if (state.colorHexInputFocused)
+      Qt.callLater(function() {
+        if (root.liveThisScreen && root.colorPickerOpen)
+          colorHexInput.forceActiveFocus()
+      })
+  }
+  function qtShortcutSequence(value) {
+    const parts = String(value).split("+").map(function(part) {
+      return part.trim()
+    }).filter(function(part) {
+      return part !== ""
+    })
+    return parts.map(function(part) {
+      switch (part.toUpperCase()) {
+      case "SUPER": return "Meta"
+      case "CTRL":
+      case "CONTROL": return "Ctrl"
+      case "ALT": return "Alt"
+      case "SHIFT": return "Shift"
+      default:
+        return part.length === 1 ? part.toUpperCase() : part
+      }
+    }).join("+")
+  }
+
+  function isLiveScreenshotShortcut(event) {
+    if (!root.liveThisScreen
+        || (ScreenshotService.phase !== "annotate"
+          && ScreenshotService.phase !== "preparing")
+        || ScreenshotService.passthroughEnabled)
+      return false
+    const parts = WallpaperService.canonicalShortcut(
+      ScreenshotService.shortcut
+    ).split(" + ")
+    if (parts.length < 2)
+      return false
+    const keyName = parts.pop()
+    const key = keyName.length === 1
+      ? keyName.charCodeAt(0)
+      : Qt.Key_F1 + Number(keyName.slice(1)) - 1
+    let expectedModifiers = 0
+    if (parts.indexOf("SUPER") >= 0)
+      expectedModifiers |= Qt.MetaModifier
+    if (parts.indexOf("SHIFT") >= 0)
+      expectedModifiers |= Qt.ShiftModifier
+    if (parts.indexOf("CTRL") >= 0)
+      expectedModifiers |= Qt.ControlModifier
+    if (parts.indexOf("ALT") >= 0)
+      expectedModifiers |= Qt.AltModifier
+    const shortcutModifiers = Qt.MetaModifier | Qt.ShiftModifier
+      | Qt.ControlModifier | Qt.AltModifier
+    return event.key === key
+      && (event.modifiers & shortcutModifiers) === expectedModifiers
+  }
+
+  function syncInputPassthrough() {
+    if (!root.nativeWindow)
+      return
+    const enabled = root.liveThisScreen
+      && ScreenshotService.passthroughEnabled
+    if (!root.nativeInput && !root.loadNativeInputController())
+      return
+    if (!root.nativeInput.setTransparentForInput(root.nativeWindow, enabled))
+      console.warn("ScreenshotOverlay: failed to update live annotation input passthrough")
+  }
+
+  function loadNativeInputController() {
+    if (root.nativeInput)
+      return true
+    try {
+      root.nativeInput = Qt.createQmlObject(
+        "import \"../../NativeInput\"\nNativeInputController {}",
+        root, "NativeInputController"
+      )
+    } catch (error) {
+      ScreenshotService.passthroughAvailable = false
+      console.warn("ScreenshotOverlay: optional input helper is unavailable", error)
+      return false
+    }
+    ScreenshotService.passthroughAvailable = !!root.nativeInput
+    return !!root.nativeInput
   }
 
   readonly property var editingTextAnnotation:
@@ -340,7 +733,7 @@ PanelWindow {
   }
 
   function captureMagnifierTexture() {
-    if (!magnifier.visible || !frozenFrame.hasContent
+    if (!magnifier.visible || !root.captureSourceReady
         || root.magnifierTextureCaptured)
       return
     magnifierTexture.scheduleUpdate()
@@ -348,7 +741,7 @@ PanelWindow {
   }
 
   function capturePixelSampleSource() {
-    if (!magnifier.visible || !frozenFrame.hasContent
+    if (!magnifier.visible || !root.captureSourceReady
         || root.pixelSampleCapturePending
         || ScreenshotService.pixelSampleSourcePath !== ""
         || ScreenshotService.pixelSampleRawPath !== "")
@@ -361,9 +754,9 @@ PanelWindow {
     }
     root.pixelSampleCapturePending = true
     ScreenshotService.registerPixelSampleSource(
-      path, frozenFrame.sourceSize.width, frozenFrame.sourceSize.height
+      path, root.captureSourceSize.width, root.captureSourceSize.height
     )
-    frozenFrame.grabToImage(function(result) {
+    root.captureSourceItem.grabToImage(function(result) {
       root.pixelSampleCapturePending = false
       if (ScreenshotService.pixelSampleSourcePath !== path)
         return
@@ -375,7 +768,7 @@ PanelWindow {
       ScreenshotService.finishPixelSampleCapture(path, saved)
       if (saved)
         root.schedulePixelSample()
-    }, frozenFrame.sourceSize)
+    }, root.captureSourceSize)
   }
 
   function schedulePixelSample() {
@@ -384,8 +777,10 @@ PanelWindow {
   }
 
   screen: root.targetScreen
-  visible: ScreenshotService.phase !== "idle"
-    && ScreenshotService.phase !== "delaying"
+  visible: ScreenshotService.liveAnnotationActive
+    ? root.liveThisScreen
+    : ScreenshotService.phase !== "idle"
+      && ScreenshotService.phase !== "delaying"
   anchors {
     top: true
     bottom: true
@@ -398,20 +793,92 @@ PanelWindow {
   WlrLayershell.namespace: "myquickshell-screenshot"
   WlrLayershell.layer: ScreenshotService.phase === "preparing"
     ? WlrLayer.Background : WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: (ScreenshotService.phase === "select"
+  WlrLayershell.keyboardFocus: !ScreenshotService.passthroughEnabled
+    && ((ScreenshotService.phase === "select"
     || ScreenshotService.phase === "annotate"
-    || ScreenshotService.phase === "error") && root.showToolbar
+    || ScreenshotService.phase === "error") && root.showToolbar)
     ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+  Shortcut {
+    sequence: root.qtShortcutSequence(ScreenshotService.shortcut)
+    context: Qt.ApplicationShortcut
+    enabled: root.liveThisScreen
+      && (ScreenshotService.phase === "annotate"
+        || ScreenshotService.phase === "preparing")
+      && !ScreenshotService.passthroughEnabled
+    onActivated: ScreenshotService.start()
+  }
 
   Item {
     id: overlay
     anchors.fill: parent
+    opacity: root.zoomSnapshotPending ? 0 : 1
     focus: (ScreenshotService.phase === "select"
       || ScreenshotService.phase === "annotate"
       || ScreenshotService.phase === "error") && root.showToolbar
 
     Item {
+      id: zoomCanvas
+      x: root.canvasPanX
+      y: root.canvasPanY
+      width: root.width
+      height: root.height
+      scale: root.canvasZoom
+      transformOrigin: Item.TopLeft
+      clip: true
+    }
+
+    Item {
+      id: hudLayer
+      x: root.counterTransformHud
+        ? root.pointerX * (1 - 1 / root.hudZoomFactor) : 0
+      y: root.counterTransformHud
+        ? root.pointerY * (1 - 1 / root.hudZoomFactor) : 0
+      width: root.width
+      height: root.height
+      scale: 1 / root.hudZoomFactor
+      transformOrigin: Item.TopLeft
+      z: 50
+    }
+
+    HoverHandler {
+      acceptedDevices: PointerDevice.Mouse
+      onPointChanged: {
+        root.pointerX = point.position.x
+        root.pointerY = point.position.y
+      }
+      onHoveredChanged: {
+        root.pointerInside = hovered
+        if (!hovered && ScreenshotService.liveAnnotationActive)
+          ScreenshotService.endLiveAnnotationZoom()
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      enabled: root.canvasZoom > 1
+        && (root.showToolbar || root.selectingThisScreen || root.liveThisScreen)
+      acceptedButtons: Qt.MiddleButton
+      z: 1
+      onPressed: function(mouse) {
+        root.panStartX = mouse.x
+        root.panStartY = mouse.y
+        root.panStartOffsetX = root.canvasPanX
+        root.panStartOffsetY = root.canvasPanY
+      }
+      onPositionChanged: function(mouse) {
+        if (!pressed)
+          return
+        root.canvasPanX = root.panStartOffsetX + mouse.x - root.panStartX
+        root.canvasPanY = root.panStartOffsetY + mouse.y - root.panStartY
+        root.clampCanvasPan()
+        root.syncCanvasZoom()
+      }
+    }
+
+    Item {
       id: captureViewport
+      parent: zoomCanvas
       x: root.savingThisScreen ? root.regionX : 0
       y: root.savingThisScreen ? root.regionY : 0
       width: root.savingThisScreen ? root.regionWidth : root.width
@@ -480,6 +947,10 @@ PanelWindow {
       Item {
         id: baseImageLayer
         anchors.fill: parent
+        opacity: ScreenshotService.liveAnnotationActive
+          && !ScreenshotService.freezeFrame
+          && !root.zoomSnapshotActive
+          && root.canvasZoom <= 1 ? 0 : 1
         layer.enabled: root.selectingThisScreen
           && ScreenshotService.annotations.some(
           function(annotation) {
@@ -503,25 +974,100 @@ PanelWindow {
           width: root.width
           height: root.height
           captureSource: ScreenshotService.phase === "idle"
+            || (ScreenshotService.liveAnnotationActive
+              && !root.liveThisScreen)
+            || (root.zoomSnapshotPending
+              && root.zoomSnapshotCaptureStage < 4)
+            || root.liveSourceCaptureStage === 2
+            || root.liveSourceFrameScreen
             ? null : root.targetScreen
           paintCursor: SettingsData.screenshotShowPointer
-          live: false
+          live: ScreenshotService.liveAnnotationActive
+            && !ScreenshotService.freezeFrame
+            && !root.zoomSnapshotPending
+            && !root.zoomSnapshotActive
 
           onHasContentChanged: {
+            if (root.zoomSnapshotPending) {
+              if (hasContent && root.zoomSnapshotCaptureStage === 4) {
+                root.finishZoomSnapshotCapture()
+              }
+            }
             if (hasContent) {
-              ScreenshotService.outputReady(
-                root.targetScreen, captureViewport, sourceSize
-              )
+              if (root.liveSourceCaptureStage === 3
+                  && ScreenshotService.liveScreenshotSourceCapturePending)
+                ScreenshotService.outputReady(
+                  root.targetScreen, captureViewport, sourceSize, true
+                )
+              else
+                ScreenshotService.outputReady(
+                  root.targetScreen, captureViewport, sourceSize
+                )
               root.captureMagnifierTexture()
               root.capturePixelSampleSource()
             } else
               root.magnifierTextureCaptured = false
           }
         }
+
+        Image {
+          id: liveSourceFrame
+          x: root.savingThisScreen ? -root.regionX : 0
+          y: root.savingThisScreen ? -root.regionY : 0
+          width: root.width
+          height: root.height
+          visible: root.liveSourceFrameScreen
+          source: visible
+            ? "file://" + ScreenshotService.captureLiveSourcePath : ""
+          fillMode: Image.Stretch
+          asynchronous: true
+          cache: false
+          smooth: false
+
+          onStatusChanged: {
+            if (status === Image.Ready) {
+              if (ScreenshotService.phase === "preparing")
+                ScreenshotService.outputReady(
+                  root.targetScreen, captureViewport, sourceSize
+                )
+              root.captureMagnifierTexture()
+              root.capturePixelSampleSource()
+            } else if (status === Image.Error
+                && ScreenshotService.phase === "preparing") {
+              ScreenshotService.failLiveScreenshotSourceLoad()
+            }
+          }
+        }
+      }
+
+      Canvas {
+        id: spotlightCanvas
+        parent: zoomCanvas
+        anchors.fill: parent
+        visible: root.liveThisScreen
+          && ScreenshotService.presenterMode === "spotlight"
+
+        onPaint: {
+          const context = getContext("2d")
+          context.clearRect(0, 0, width, height)
+          context.fillStyle = Theme.withAlpha(Theme.scrim, 0.62)
+          context.fillRect(0, 0, width, height)
+          context.globalCompositeOperation = "destination-out"
+          context.beginPath()
+          context.arc(
+            root.pointerX, root.pointerY, Theme.spaceXL * 7, 0, Math.PI * 2
+          )
+          context.fill()
+        }
+
+        onVisibleChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
       }
 
       Canvas {
         id: pixelEraserMask
+        parent: zoomCanvas
         anchors.fill: parent
         visible: false
 
@@ -581,6 +1127,7 @@ PanelWindow {
       }
 
       Repeater {
+        parent: zoomCanvas
         model: ScreenshotService.annotations.length
 
         delegate: Item {
@@ -597,7 +1144,7 @@ PanelWindow {
           ScreenshotAnnotationNode {
             modelData: annotationDelegate.modelData
             index: annotationDelegate.index
-            sourceItem: frozenFrame
+            sourceItem: root.captureSourceItem
             saving: root.savingThisScreen
             regionX: root.regionX
             regionY: root.regionY
@@ -606,6 +1153,39 @@ PanelWindow {
       }
 
       Rectangle {
+        parent: zoomCanvas
+        visible: root.liveThisScreen
+          && ScreenshotService.presenterMode === "laser"
+          && root.pointerInside
+        x: root.pointerX - width / 2
+        y: root.pointerY - height / 2
+        width: Theme.spaceL
+        height: Theme.spaceL
+        radius: Theme.pillRadius
+        color: Theme.error
+        border.width: 1
+        border.color: Theme.surface
+        z: 2
+      }
+
+      Rectangle {
+        parent: zoomCanvas
+        visible: root.liveThisScreen
+          && ScreenshotService.clickHighlightVisible
+        x: ScreenshotService.clickHighlightX - width / 2
+        y: ScreenshotService.clickHighlightY - height / 2
+        width: Theme.spaceXL * 2
+        height: width
+        radius: Theme.pillRadius
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.primary
+        opacity: ScreenshotService.clickHighlightVisible ? 0.9 : 0
+        z: 3
+      }
+
+      Rectangle {
+        parent: zoomCanvas
         visible: ScreenshotService.phase === "annotate"
           && ScreenshotService.annotationMarqueeActive
           && root.selectingThisScreen
@@ -634,18 +1214,19 @@ PanelWindow {
 
     Rectangle {
       id: magnifier
+      parent: hudLayer
       readonly property real lensSize: Theme.spaceXL * 5
-      readonly property real pixelScaleX: frozenFrame.sourceSize.width > 0
-        && root.width > 0 ? frozenFrame.sourceSize.width / root.width : 1
-      readonly property real pixelScaleY: frozenFrame.sourceSize.height > 0
-        && root.height > 0 ? frozenFrame.sourceSize.height / root.height : 1
+      readonly property real pixelScaleX: root.captureSourceSize.width > 0
+        && root.width > 0 ? root.captureSourceSize.width / root.width : 1
+      readonly property real pixelScaleY: root.captureSourceSize.height > 0
+        && root.height > 0 ? root.captureSourceSize.height / root.height : 1
       readonly property real zoom: 16 * Math.max(pixelScaleX, pixelScaleY)
-      readonly property real pointedPixelX: frozenFrame.sourceSize.width > 0
-        ? Math.min(frozenFrame.sourceSize.width - 0.5, Math.max(
+      readonly property real pointedPixelX: root.captureSourceSize.width > 0
+        ? Math.min(root.captureSourceSize.width - 0.5, Math.max(
           0.5, Math.floor(root.pointerX * pixelScaleX) + 0.5
         )) / pixelScaleX : root.pointerX
-      readonly property real pointedPixelY: frozenFrame.sourceSize.height > 0
-        ? Math.min(frozenFrame.sourceSize.height - 0.5, Math.max(
+      readonly property real pointedPixelY: root.captureSourceSize.height > 0
+        ? Math.min(root.captureSourceSize.height - 0.5, Math.max(
           0.5, Math.floor(root.pointerY * pixelScaleY) + 0.5
         )) / pixelScaleY : root.pointerY
       visible: SettingsData.screenshotShowMagnifier
@@ -656,10 +1237,12 @@ PanelWindow {
       width: lensSize
       height: lensSize
       x: Math.max(Theme.spaceXS, Math.min(
-        overlay.width - width - Theme.spaceXS, root.pointerX + Theme.spaceM
+        overlay.width - width - Theme.spaceXS,
+        root.zoomedPointerX + Theme.spaceM
       ))
       y: Math.max(Theme.spaceXS, Math.min(
-        overlay.height - height - Theme.spaceXS, root.pointerY + Theme.spaceM
+        overlay.height - height - Theme.spaceXS,
+        root.zoomedPointerY + Theme.spaceM
       ))
       radius: SettingsData.screenshotMagnifierSquare
         ? Theme.cornerRadius : Theme.pillRadius
@@ -684,8 +1267,8 @@ PanelWindow {
         height: root.height
         scale: magnifier.zoom
         transformOrigin: Item.TopLeft
-        sourceItem: frozenFrame
-        textureSize: frozenFrame.sourceSize
+        sourceItem: root.captureSourceItem
+        textureSize: root.captureSourceSize
         smooth: false
         live: false
       }
@@ -778,6 +1361,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       anchors.fill: parent
       visible: root.dimCaptureBackground
         && !(root.selectingThisScreen && ScreenshotService.hasSelection)
@@ -785,6 +1369,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       visible: root.dimCaptureBackground && root.selectingThisScreen
       x: root.regionX
       y: 0
@@ -794,6 +1379,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       visible: root.dimCaptureBackground && root.selectingThisScreen
       x: root.regionX
       y: root.regionY + root.regionHeight
@@ -803,6 +1389,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       visible: root.dimCaptureBackground && root.selectingThisScreen
       x: 0
       y: root.regionY
@@ -812,6 +1399,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       visible: root.dimCaptureBackground && root.selectingThisScreen
       x: root.regionX + root.regionWidth
       y: root.regionY
@@ -821,6 +1409,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: zoomCanvas
       visible: (ScreenshotService.phase === "select"
         || ScreenshotService.phase === "annotate")
         && root.selectingThisScreen && ScreenshotService.hasSelection
@@ -829,17 +1418,18 @@ PanelWindow {
       width: root.regionWidth
       height: root.regionHeight
       color: "transparent"
-      border.width: 2
+      border.width: root.fullFrameSelected ? 0 : 2
       border.color: Theme.primary
       z: 1
 
       Repeater {
-        visible: ScreenshotService.phase === "select"
-        model: [
-          { handle: "nw" }, { handle: "n" }, { handle: "ne" },
-          { handle: "e" }, { handle: "se" }, { handle: "s" },
-          { handle: "sw" }, { handle: "w" }
-        ]
+        model: ScreenshotService.phase === "select"
+          && !root.fullFrameSelected
+          ? [
+            { handle: "nw" }, { handle: "n" }, { handle: "ne" },
+            { handle: "e" }, { handle: "se" }, { handle: "s" },
+            { handle: "sw" }, { handle: "w" }
+          ] : []
 
         delegate: Rectangle {
           required property var modelData
@@ -865,7 +1455,7 @@ PanelWindow {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             onPressed: function(mouse) {
-              const point = parent.mapToItem(overlay, mouse.x, mouse.y)
+              const point = parent.mapToItem(zoomCanvas, mouse.x, mouse.y)
               ScreenshotService.beginSelectionResize(
                 root.targetScreen, modelData.handle, point.x, point.y
               )
@@ -873,7 +1463,7 @@ PanelWindow {
             onPositionChanged: function(mouse) {
               if (!pressed)
                 return
-              const point = parent.mapToItem(overlay, mouse.x, mouse.y)
+              const point = parent.mapToItem(zoomCanvas, mouse.x, mouse.y)
               ScreenshotService.updateSelection(
                 root.targetScreen, point.x, point.y
               )
@@ -885,12 +1475,12 @@ PanelWindow {
     }
 
     MouseArea {
+      parent: zoomCanvas
       anchors.fill: parent
       enabled: ScreenshotService.phase === "select"
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton
       onEntered: root.pointerInside = true
-      onExited: root.pointerInside = false
       onPositionChanged: function(mouse) {
         root.pointerX = mouse.x
         root.pointerY = mouse.y
@@ -901,13 +1491,14 @@ PanelWindow {
       onPressed: function(mouse) {
         ScreenshotService.beginSelection(
           root.targetScreen, mouse.x, mouse.y, captureViewport,
-          frozenFrame.sourceSize
+          root.captureSourceSize
         )
       }
       onReleased: ScreenshotService.finishSelection(root.targetScreen)
     }
 
     MouseArea {
+      parent: zoomCanvas
       visible: ScreenshotService.phase === "annotate"
         && root.selectingThisScreen
       x: root.regionX
@@ -917,24 +1508,34 @@ PanelWindow {
       acceptedButtons: Qt.LeftButton
       hoverEnabled: true
       onEntered: root.pointerInside = true
-      onExited: root.pointerInside = false
       onPositionChanged: function(mouse) {
+        root.pointerInside = true
         root.pointerX = mouse.x + root.regionX
         root.pointerY = mouse.y + root.regionY
         root.schedulePixelSample()
+        if (ScreenshotService.presenterMode === "spotlight")
+          spotlightCanvas.requestPaint()
         if (pressed && ScreenshotService.annotationTool !== "text")
           ScreenshotService.updateAnnotation(
             root.targetScreen, root.pointerX, root.pointerY
           )
       }
       onPressed: function(mouse) {
+        ScreenshotService.showClickHighlight(
+          mouse.x + root.regionX, mouse.y + root.regionY
+        )
         ScreenshotService.beginAnnotation(
           root.targetScreen, mouse.x + root.regionX, mouse.y + root.regionY,
           mouse.modifiers
         )
       }
-      onReleased: ScreenshotService.finishAnnotation(root.targetScreen)
+      onReleased: {
+        if (ScreenshotService.presenterMode === "")
+          ScreenshotService.finishAnnotation(root.targetScreen)
+      }
       onDoubleClicked: function(mouse) {
+        if (ScreenshotService.presenterMode !== "")
+          return
         ScreenshotService.selectAnnotationAt(
           root.targetScreen, mouse.x + root.regionX, mouse.y + root.regionY
         )
@@ -944,6 +1545,7 @@ PanelWindow {
 
     TextInput {
       id: annotationTextInput
+      parent: zoomCanvas
       visible: ScreenshotService.phase === "annotate"
         && root.selectingThisScreen
         && ScreenshotService.currentAnnotation
@@ -998,6 +1600,7 @@ PanelWindow {
     }
 
     Rectangle {
+      parent: hudLayer
       visible: root.annotationListOpen
         && root.toolbarShown
         && ScreenshotService.phase === "annotate"
@@ -1261,6 +1864,7 @@ PanelWindow {
 
     Rectangle {
       id: toolbar
+      parent: hudLayer
       visible: root.showToolbar
         && root.toolbarShown
         && (ScreenshotService.phase === "select"
@@ -1297,21 +1901,21 @@ PanelWindow {
           text: ScreenshotService.phase === "annotate"
             && ScreenshotService.annotationTool === "eraser"
             ? (SettingsData.screenshotShowMagnifier
-              ? qsTr("Space: hide/show toolbar · C: Loupe · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes")
-              : qsTr("Space: hide/show toolbar · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes"))
+              ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · C: Loupe · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes")
+              : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes"))
             : ScreenshotService.phase === "annotate"
             && ScreenshotService.annotationTool === "pixelate"
             ? (SettingsData.screenshotShowMagnifier
-              ? qsTr("Space: hide/show toolbar · Pixelation is not secure redaction · C: Loupe")
-              : qsTr("Space: hide/show toolbar · Pixelation is not secure redaction"))
+              ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Pixelation is not secure redaction · C: Loupe")
+              : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Pixelation is not secure redaction"))
             : ScreenshotService.phase === "annotate"
               ? (SettingsData.screenshotShowMagnifier
-                ? qsTr("Space: hide/show toolbar · C: Loupe · Select/move · Ctrl+Z/Y undo/redo · Delete removes · Esc cancels")
-                : qsTr("Space: hide/show toolbar · Select/move · Ctrl+Z/Y undo/redo · Delete removes · Esc cancels"))
+                ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · C: Loupe · Select/move · Ctrl+Z/Y undo/redo · Delete removes · Esc cancels")
+                : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Select/move · Ctrl+Z/Y undo/redo · Delete removes · Esc cancels"))
               : SettingsData.screenshotShowMagnifier
-                ? qsTr("Space: hide/show toolbar · C: Loupe · %1").arg(ScreenshotService.message
+                ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · C: Loupe · %1").arg(ScreenshotService.message
                   || qsTr("Drag/move · Handles resize · Arrows move · Shift+arrows resize"))
-                : qsTr("Space: hide/show toolbar · %1").arg(ScreenshotService.message
+                : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · %1").arg(ScreenshotService.message
                     || qsTr("Drag/move · Handles resize · Arrows move · Shift+arrows resize"))
           color: ScreenshotService.phase === "error"
             ? Theme.error : Theme.surfaceText
@@ -1332,6 +1936,128 @@ PanelWindow {
               root.toolbarMessageTooltipOpen = true
             }
             onExited: toolbarMessageTooltipHideTimer.restart()
+          }
+        }
+
+        Row {
+          visible: ScreenshotService.phase === "select"
+            || ScreenshotService.phase === "annotate"
+          spacing: Theme.spaceXS
+
+          Rectangle {
+            width: Theme.spaceXL
+            height: Theme.spaceXL
+            radius: Theme.hoverRadius
+            color: zoomOutMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+            Text {
+              anchors.fill: parent
+              text: "-"
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeMedium
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+
+            MouseArea {
+              id: zoomOutMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.zoomCanvasBy(0.8)
+            }
+          }
+
+          Text {
+            width: Theme.spaceXL * 2
+            height: Theme.spaceXL
+            text: Math.round(root.zoomControlScale * 100) + "%"
+            color: Theme.surfaceText
+            font.family: Theme.monoFontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          Rectangle {
+            width: Theme.spaceXL
+            height: Theme.spaceXL
+            radius: Theme.hoverRadius
+            color: zoomInMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+            Text {
+              anchors.fill: parent
+              text: "+"
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeMedium
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+
+            MouseArea {
+              id: zoomInMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.zoomCanvasBy(1.25)
+            }
+          }
+
+          Rectangle {
+            width: Theme.spaceXL * 2
+            height: Theme.spaceXL
+            radius: Theme.hoverRadius
+            color: zoomResetMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+            Text {
+              anchors.fill: parent
+              text: "1:1"
+              color: Theme.surfaceText
+              font.family: Theme.monoFontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+
+            MouseArea {
+              id: zoomResetMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.resetCanvasZoom()
+            }
+          }
+
+          Rectangle {
+            width: zoomExportLabel.implicitWidth + Theme.spaceM * 2
+            height: Theme.spaceXL
+            radius: Theme.hoverRadius
+            color: ScreenshotService.zoomExportMode !== "off"
+              ? Theme.withAlpha(Theme.primary, 0.2)
+              : zoomExportMouse.containsMouse
+                ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+            Text {
+              id: zoomExportLabel
+              anchors.centerIn: parent
+              text: ScreenshotService.zoomExportMode === "native-crop"
+                ? qsTr("Export: Crop")
+                : ScreenshotService.zoomExportMode === "scaled-frame"
+                  ? qsTr("Export: Scale")
+                  : qsTr("Export: Off")
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+            }
+
+            MouseArea {
+              id: zoomExportMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.cycleZoomExportMode()
+            }
           }
         }
 
@@ -1860,7 +2586,8 @@ PanelWindow {
 
         Rectangle {
           visible: ScreenshotService.phase === "select"
-            || ScreenshotService.phase === "annotate"
+            || (ScreenshotService.phase === "annotate"
+              && !ScreenshotService.liveAnnotationActive)
           width: Theme.spaceXL * 2
           height: Theme.spaceXL
           radius: Theme.hoverRadius
@@ -1886,6 +2613,176 @@ PanelWindow {
         }
 
         Rectangle {
+          visible: ScreenshotService.phase === "select"
+            || (ScreenshotService.phase === "annotate"
+              && !ScreenshotService.liveAnnotationActive)
+          width: Theme.spaceXL * 3
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: copyTextMouse.containsMouse
+            ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: qsTr("Copy text")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: copyTextMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: root.copyCaptureText()
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.liveAnnotationActive
+          width: Theme.spaceXL * 3
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: ScreenshotService.presenterMode === "laser"
+            ? Theme.withAlpha(Theme.primary, 0.2)
+            : presenterLaserMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: qsTr("Laser")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: presenterLaserMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: ScreenshotService.togglePresenterMode("laser")
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.liveAnnotationActive
+          width: Theme.spaceXL * 3
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: ScreenshotService.presenterMode === "spotlight"
+            ? Theme.withAlpha(Theme.primary, 0.2)
+            : presenterSpotlightMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: qsTr("Spotlight")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: presenterSpotlightMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: ScreenshotService.togglePresenterMode("spotlight")
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.liveAnnotationActive
+          width: Theme.spaceXL * 3
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: ScreenshotService.freezeFrame
+            ? Theme.withAlpha(Theme.primary, 0.2)
+            : presenterFreezeMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: ScreenshotService.freezeFrame
+              ? qsTr("Unfreeze") : qsTr("Freeze")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: presenterFreezeMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: ScreenshotService.toggleFreezeFrame()
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.liveAnnotationActive
+          width: Theme.spaceXL * 4
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: ScreenshotService.includeLiveAnnotationUiInScreenshot
+            ? Theme.withAlpha(Theme.primary, 0.2)
+            : includeUiMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: qsTr("Include UI")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: includeUiMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: ScreenshotService.includeLiveAnnotationUiInScreenshot =
+              !ScreenshotService.includeLiveAnnotationUiInScreenshot
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.liveAnnotationActive
+          width: Theme.spaceXL * 4
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: passThroughMouse.containsMouse
+            ? Theme.withAlpha(Theme.primary, 0.22) : Theme.primary
+
+          Text {
+            anchors.fill: parent
+            text: ScreenshotService.passthroughEnabled
+              ? qsTr("Resume")
+              : qsTr("Pass-through")
+            color: Theme.primaryText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: passThroughMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: ScreenshotService.togglePassthrough()
+          }
+        }
+
+        Rectangle {
           width: Theme.spaceXL * 2
           height: Theme.spaceXL
           radius: Theme.hoverRadius
@@ -1895,7 +2792,8 @@ PanelWindow {
 
           Text {
             anchors.fill: parent
-            text: ScreenshotService.activeCaptureMode === "display"
+            text: ScreenshotService.liveAnnotationActive
+              || ScreenshotService.activeCaptureMode === "display"
               ? qsTr("Capture") : qsTr("Save")
             color: Theme.primaryText
             font.family: Theme.fontFamily
@@ -1909,7 +2807,9 @@ PanelWindow {
             id: saveMouse
             anchors.fill: parent
             hoverEnabled: true
-            onClicked: root.saveCaptureFrame(false)
+            onClicked: ScreenshotService.liveAnnotationActive
+              ? ScreenshotService.requestLiveScreenshot()
+              : root.saveCaptureFrame(false)
           }
         }
 
@@ -1944,6 +2844,7 @@ PanelWindow {
 
           Rectangle {
             visible: ScreenshotService.phase === "annotate"
+              && !ScreenshotService.liveAnnotationActive
             width: Theme.spaceXL * 2
             height: Theme.spaceXL
             radius: Theme.hoverRadius
@@ -1997,6 +2898,7 @@ PanelWindow {
 
     Rectangle {
       id: toolbarMessageTooltip
+      parent: hudLayer
       visible: root.toolbarMessageTooltipOpen
         && root.toolbarShown
         && ScreenshotService.phase === "annotate"
@@ -2058,6 +2960,7 @@ PanelWindow {
 
     Rectangle {
       id: colorPickerPanel
+      parent: hudLayer
       visible: root.colorPickerOpen
         && root.toolbarShown
         && ScreenshotService.phase === "annotate"
@@ -2403,6 +3306,11 @@ PanelWindow {
 
     Keys.priority: Keys.BeforeItem
     Keys.onPressed: function(event) {
+      if (root.isLiveScreenshotShortcut(event)) {
+        ScreenshotService.start()
+        event.accepted = true
+        return
+      }
       const isScreenshotSaveShortcut = event.key === Qt.Key_S
         && (event.modifiers & Qt.ControlModifier) !== 0
         && (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0
@@ -2453,6 +3361,21 @@ PanelWindow {
           root.editCaptureFrame()
         else
           ScreenshotService.confirm()
+        event.accepted = true
+      } else if ((event.modifiers & Qt.ControlModifier) !== 0
+          && (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0
+          && (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal)) {
+        root.zoomCanvasBy(1.25)
+        event.accepted = true
+      } else if ((event.modifiers & Qt.ControlModifier) !== 0
+          && (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0
+          && event.key === Qt.Key_Minus) {
+        root.zoomCanvasBy(0.8)
+        event.accepted = true
+      } else if ((event.modifiers & Qt.ControlModifier) !== 0
+          && (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0
+          && event.key === Qt.Key_0) {
+        root.resetCanvasZoom()
         event.accepted = true
       } else if (isPixelColorCopyShortcut
           && (ScreenshotService.phase === "select"
@@ -2520,7 +3443,22 @@ PanelWindow {
 
     Connections {
       target: ScreenshotService
+      function onLiveScreenshotSourceRequested() {
+        if (root.liveThisScreen)
+          root.captureLiveScreenshotSource()
+      }
+      function onLiveScreenshotSourceFrameReady(screenName) {
+        if (root.liveSourceCaptureScheduled
+            && root.liveSourceCaptureStage === 3
+            && String(screenName) === String(root.targetScreen.name)) {
+          liveSourceCaptureDelay.stop()
+          root.liveSourceCaptureScheduled = false
+          root.liveSourceCaptureStage = 0
+          liveSourceCaptureDelay.interval = 100
+        }
+      }
       function onPhaseChanged() {
+        root.syncInputPassthrough()
         if (ScreenshotService.phase !== "annotate") {
           root.annotationListOpen = false
           root.colorPickerOpen = false
@@ -2534,15 +3472,246 @@ PanelWindow {
       function onPixelColorSampled() {
         root.schedulePixelSample()
       }
+      function onLiveAnnotationActiveChanged() {
+        root.syncInputPassthrough()
+        if (ScreenshotService.liveAnnotationActive) {
+          root.savedLiveCanvasZoom = root.canvasZoom
+          root.savedLiveCanvasPanX = root.canvasPanX
+          root.savedLiveCanvasPanY = root.canvasPanY
+          root.hasSavedLiveCanvasZoom = true
+          root.cancelZoomSnapshotCapture()
+          root.zoomSnapshotActive = false
+          root.canvasZoom = 1
+          root.canvasPanX = 0
+          root.canvasPanY = 0
+          if (root.liveThisScreen && root.savedLiveCanvasZoom > 1
+              && !ScreenshotService.freezeFrame)
+            root.setCanvasZoom(root.savedLiveCanvasZoom)
+          root.restoreSuspendedLiveOverlayUiState()
+        } else {
+          root.cancelZoomSnapshotCapture()
+          root.zoomSnapshotActive = false
+          if (root.hasSavedLiveCanvasZoom) {
+            root.canvasZoom = root.savedLiveCanvasZoom
+            root.canvasPanX = root.savedLiveCanvasPanX
+            root.canvasPanY = root.savedLiveCanvasPanY
+            root.clampCanvasPan()
+          }
+          root.hasSavedLiveCanvasZoom = false
+        }
+        if (root.liveThisScreen || root.selectingThisScreen)
+          root.syncCanvasZoom()
+      }
+      function onSelectedScreenChanged() {
+        if (root.selectingThisScreen)
+          root.syncCanvasZoom()
+      }
+      function onPassthroughEnabledChanged() {
+        root.syncInputPassthrough()
+      }
+      function onFreezeFrameChanged() {
+        if (ScreenshotService.liveAnnotationActive
+            && ScreenshotService.freezeFrame
+            && !root.zoomSnapshotPending
+            && !root.zoomSnapshotActive)
+          Qt.callLater(frozenFrame.captureFrame)
+        else if (ScreenshotService.liveAnnotationActive
+            && !ScreenshotService.freezeFrame
+            && root.liveThisScreen
+            && root.canvasZoom > 1) {
+          const frozenZoom = root.canvasZoom
+          root.canvasZoom = 1
+          root.canvasPanX = 0
+          root.canvasPanY = 0
+          root.zoomSnapshotActive = false
+          root.syncCanvasZoom()
+          root.setCanvasZoom(frozenZoom)
+        }
+      }
+    }
+
+    Connections {
+      target: root.nativeInput
+
+      function onWaylandFramePresented() {
+        if (!root.zoomSnapshotPending)
+          return
+        if (root.zoomSnapshotFrameSwapFallback)
+          return
+        if (root.zoomSnapshotCaptureStage !== 2)
+          return
+        root.zoomSnapshotCaptureStage = 3
+        Qt.callLater(root.captureZoomSnapshotFrame)
+      }
+    }
+
+    Connections {
+      target: root.WlrLayershell
+
+      function onWindowConnected() {
+        root.nativeWindow = root.WlrLayershell._backingWindow
+        root.syncInputPassthrough()
+      }
+
+      function onWindowDestroyed() {
+        root.nativeWindow = null
+      }
+    }
+
+    Connections {
+      target: root.nativeWindow
+
+      function onFrameSwapped() {
+        if (!root.zoomSnapshotPending
+            || !root.zoomSnapshotFrameSwapFallback
+            || root.zoomSnapshotCaptureStage !== 2)
+          return
+        root.zoomSnapshotFrameSwapFallback = false
+        root.zoomSnapshotCaptureStage = 3
+        Qt.callLater(root.captureZoomSnapshotFrame)
+      }
+    }
+
+    Timer {
+      id: zoomSnapshotTimeout
+      interval: 2000
+      repeat: false
+
+      onTriggered: {
+        if (!root.zoomSnapshotPending)
+          return
+        root.cancelZoomSnapshotCapture()
+        ScreenshotService.message = qsTr(
+          "Could not capture a clean zoom frame."
+        )
+        console.warn("ScreenshotOverlay: zoom snapshot capture timed out")
+      }
+    }
+
+    Timer {
+      id: liveSourceCaptureDelay
+      interval: 100
+      repeat: false
+
+      onTriggered: {
+        if (root.liveSourceCaptureIncludesUi) {
+          if (!root.liveThisScreen
+              || ScreenshotService.phase !== "annotate") {
+            root.liveSourceCaptureScheduled = false
+            root.liveSourceCaptureStage = 0
+            root.suspendedLiveOverlayUiState = null
+            return
+          }
+          const path = ScreenshotService.createLiveScreenshotSourcePath()
+          const sourceSize = root.captureSourceSize
+          const captureSize = Qt.size(
+            Math.max(1, Math.round(sourceSize.width || root.width)),
+            Math.max(1, Math.round(sourceSize.height || root.height))
+          )
+          if (!overlay.grabToImage(function(result) {
+            root.liveSourceCaptureScheduled = false
+            root.liveSourceCaptureStage = 0
+            if (!result.saveToFile(path)) {
+              root.suspendedLiveOverlayUiState = null
+              ScreenshotService.failLiveScreenshotSource(path, qsTr(
+                "Could not capture the live screenshot source."
+              ))
+              if (!root.liveSourceCaptureWasFrozen)
+                ScreenshotService.freezeFrame = false
+              return
+            }
+            const completed = ScreenshotService.completeLiveScreenshotSource(
+              path, String(root.targetScreen.name), true,
+              root.liveSourceCaptureWasFrozen
+            )
+            if (!completed) {
+              root.suspendedLiveOverlayUiState = null
+              if (!root.liveSourceCaptureWasFrozen)
+                ScreenshotService.freezeFrame = false
+            }
+          }, captureSize)) {
+            root.liveSourceCaptureScheduled = false
+            root.liveSourceCaptureStage = 0
+            root.suspendedLiveOverlayUiState = null
+            ScreenshotService.failLiveScreenshotSource(path, qsTr(
+              "Could not capture the live screenshot source."
+            ))
+            if (!root.liveSourceCaptureWasFrozen)
+              ScreenshotService.freezeFrame = false
+          }
+          return
+        }
+
+        if (ScreenshotService.phase !== "preparing") {
+          root.liveSourceCaptureScheduled = false
+          root.liveSourceCaptureStage = 0
+          ScreenshotService.failLiveScreenshotSourceCapture("", qsTr(
+            "Could not capture a clean screenshot source."
+          ))
+          return
+        }
+        if (root.liveSourceCaptureStage === 1) {
+          root.liveSourceCaptureStage = 2
+          liveSourceCaptureDelay.start()
+          return
+        }
+        if (root.liveSourceCaptureStage === 2) {
+          liveSourceCaptureDelay.interval = 1000
+          root.liveSourceCaptureStage = 3
+          Qt.callLater(frozenFrame.captureFrame)
+          liveSourceCaptureDelay.start()
+          return
+        }
+        if (root.liveSourceCaptureStage === 3) {
+          const sourceSize = frozenFrame.sourceSize
+          if (!frozenFrame.hasContent || sourceSize.width <= 0
+              || sourceSize.height <= 0) {
+            root.liveSourceCaptureScheduled = false
+            root.liveSourceCaptureStage = 0
+            ScreenshotService.failLiveScreenshotSourceCapture("", qsTr(
+              "Could not capture a clean screenshot source."
+            ))
+            return
+          }
+          ScreenshotService.outputReady(
+            root.targetScreen, captureViewport, sourceSize, true
+          )
+          if (!ScreenshotService.liveScreenshotSourceCapturePending)
+            return
+          root.liveSourceCaptureScheduled = false
+          root.liveSourceCaptureStage = 0
+          ScreenshotService.failLiveScreenshotSourceCapture("", qsTr(
+            "Could not capture a clean screenshot source."
+          ))
+          return
+        }
+      }
     }
 
     Connections {
       target: root
       function onVisibleChanged() {
+        root.syncInputPassthrough()
         if (root.visible && ScreenshotService.phase === "preparing")
           Qt.callLater(frozenFrame.captureFrame)
       }
+      function onWidthChanged() {
+        root.clampCanvasPan()
+        root.syncCanvasZoom()
+      }
+      function onHeightChanged() {
+        root.clampCanvasPan()
+        root.syncCanvasZoom()
+      }
     }
+  }
+
+  Component.onCompleted: {
+    root.loadNativeInputController()
+    if (root.WlrLayershell)
+      root.nativeWindow = root.WlrLayershell._backingWindow
+    root.syncCanvasZoom()
+    Qt.callLater(root.syncInputPassthrough)
   }
 
   FileDialog {

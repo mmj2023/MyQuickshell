@@ -17,8 +17,22 @@ Singleton {
     || root.defaultShortcut
   property string pendingShortcut: SettingsData.screenshotShortcut
     || root.defaultShortcut
+  property string pendingLiveAnnotationShortcut:
+    SettingsData.liveAnnotationShortcut || "SUPER + X"
+  property string pendingPassthroughShortcut:
+    SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
   property string requestedShortcut: ""
+  property string requestedShortcutAction: "screenshot"
+  property string shortcutCaptureAction: "screenshot"
   property string activeShortcut: ""
+  property string activeLiveAnnotationShortcut: ""
+  property string activePassthroughShortcut: ""
+  property string boundPassthroughShortcut: ""
+  property var auxiliaryShortcutQueue: []
+  property string liveAnnotationShortcutStatus: ""
+  property bool liveAnnotationShortcutStatusIsError: false
+  property string passthroughShortcutStatus: ""
+  property bool passthroughShortcutStatusIsError: false
   readonly property string defaultScreenshotDirectory:
     String(StandardPaths.writableLocation(StandardPaths.PicturesLocation))
       .replace(/^file:\/\//, "") + "/Screenshots"
@@ -28,12 +42,53 @@ Singleton {
   property string phase: "idle"
   property string message: ""
   property string resultMessage: ""
+  property bool liveAnnotationActive: false
+  property bool passthroughEnabled: false
+  property bool passthroughAvailable: false
+  property bool pendingLiveCapture: false
+  property bool includeLiveAnnotationUiInScreenshot: false
+  property string captureLiveSourcePath: ""
+  property string captureLiveSourceScreenName: ""
+  property var suspendedLiveAnnotationState: null
+  property bool liveScreenshotSourceCapturePending: false
+  property string liveScreenshotSourceScreenName: ""
+  property bool liveScreenshotSourceZoomRestorePending: false
+  property bool liveScreenshotSourceRestoreAnimationPending: false
+  property var liveScreenshotSourceCleanupQueue: []
+  property int liveScreenshotSourceSequence: 0
+  property string presenterMode: ""
+  property bool freezeFrame: false
+  property real liveAnnotationZoomScale: 1
+  property real liveAnnotationZoomFactor: 1
+  property string liveAnnotationZoomError: ""
+  property var liveAnnotationZoomOriginalConfig: null
+  property bool liveAnnotationZoomConfigPending: false
+  property bool liveAnnotationZoomConfigApplied: false
+  property int liveAnnotationZoomConfigIndex: 0
+  property var liveAnnotationZoomConfigValues: []
+  property real pendingLiveAnnotationZoomScale: 1
+  readonly property var liveAnnotationZoomConfigOptions: [
+    "cursor:zoom_factor", "cursor:zoom_rigid", "cursor:zoom_detached_camera"
+  ]
+  property bool clickHighlightVisible: false
+  property real clickHighlightX: 0
+  property real clickHighlightY: 0
+  property string liveScreenName: ""
+  property var liveAnnotations: []
+  property var liveCaptureSourceSize: Qt.size(0, 0)
+  property bool captureFromLive: false
+  property string captureLiveScreenName: ""
+  property var captureLiveAnnotations: []
   property bool magnifierEnabled: true
   property var readyScreenNames: []
   property var selectedScreen: null
   property var cropGrabber: null
   property real captureScaleX: 1
   property real captureScaleY: 1
+  property var zoomViewport: null
+  property string zoomExportMode: "off"
+  property bool zoomExportApplied: false
+  property var zoomExportBaseState: null
   property string activeCaptureMode: "region"
   property string annotationTool: "pen"
   property string eraserMode: "item"
@@ -100,6 +155,11 @@ Singleton {
   property var clipboardQueue: []
   property int copySequence: 0
   property string copyTempPath: ""
+  property int textCopySequence: 0
+  property bool textCopyCapturePending: false
+  property string textCopyImagePath: ""
+  property string textCopyClipboardText: ""
+  property string textCopyReturnPhase: "select"
   property string pixelSampleSourcePath: ""
   property string pixelSampleRawPath: ""
   property bool pixelSampleSourceReady: false
@@ -126,6 +186,13 @@ Singleton {
   property bool shortcutStatusIsError: false
 
   signal pixelColorSampled()
+  signal liveScreenshotSourceRequested()
+  signal liveScreenshotSourceFrameReady(string screenName)
+
+  onAnnotationsChanged: {
+    if (root.liveAnnotationActive)
+      root.liveAnnotations = root.copyAnnotations(root.annotations)
+  }
 
   readonly property real selectionX: Math.min(selectionStartX, selectionEndX)
   readonly property real selectionY: Math.min(selectionStartY, selectionEndY)
@@ -300,6 +367,13 @@ Singleton {
   }
 
   function start() {
+    if (root.liveAnnotationActive) {
+      if (root.phase === "annotate")
+        root.requestLiveScreenshot()
+      else if (root.phase === "preparing")
+        root.pendingLiveCapture = true
+      return
+    }
     if (root.phase !== "idle")
       return
     root.resultMessage = ""
@@ -362,10 +436,384 @@ Singleton {
     root.phase = "preparing"
   }
 
-  function outputReady(screen, viewport, sourceSize) {
+  function requestLiveScreenshot() {
+    if (!root.liveAnnotationActive)
+      return false
+    root.liveScreenshotSourceRequested()
+    return true
+  }
+
+  function showResultMessage(message) {
+    root.resultMessage = message
+    resultMessageTimer.restart()
+  }
+
+  function createLiveScreenshotSourcePath() {
+    root.liveScreenshotSourceSequence++
+    const directory = String(StandardPaths.writableLocation(
+      StandardPaths.TempLocation
+    )).replace(/^file:\/\//, "")
+    return directory + "/myquickshell-live-source-" + Date.now() + "-"
+      + root.liveScreenshotSourceSequence + ".png"
+  }
+
+  function completeLiveScreenshotSource(
+    path, screenName, includesUi, freezeFrameWasEnabled
+  ) {
+    if (!root.liveAnnotationActive || root.phase !== "annotate"
+        || String(screenName) !== root.liveScreenName || !path) {
+      root.failLiveScreenshotSource(path, qsTr(
+        "The live annotation changed before the screenshot source was captured."
+      ))
+      return false
+    }
+    const state = root.suspendLiveAnnotationForScreenshot(
+      freezeFrameWasEnabled
+    )
+    if (!state) {
+      root.failLiveScreenshotSource(path, qsTr(
+        "The live annotation changed before the screenshot source was captured."
+      ))
+      return false
+    }
+    root.activeCaptureMode = SettingsData.screenshotMode === "display"
+      ? "display" : "region"
+    root.captureLiveSourcePath = path
+    root.captureLiveSourceScreenName = String(screenName)
+    if (!includesUi) {
+      root.captureFromLive = true
+      root.captureLiveScreenName = state.liveScreenName
+      root.captureLiveAnnotations = root.copyAnnotations(annotations)
+    }
+    root.prepareCapture()
+    return true
+  }
+
+  function restorePreservedLiveZoom(waitForAnimation) {
+    if (!root.liveScreenshotSourceZoomRestorePending)
+      return
+    root.liveScreenshotSourceZoomRestorePending = false
+    root.endLiveAnnotationZoom()
+    if (waitForAnimation) {
+      root.liveScreenshotSourceRestoreAnimationPending = true
+      liveScreenshotSourceZoomRestoreDelay.restart()
+    }
+  }
+
+  function beginCleanLiveScreenshotSourceCapture(freezeFrameWasEnabled) {
+    const preserveLiveZoom = root.liveAnnotationZoomConfigApplied
+      && root.liveAnnotationZoomScale > 1
+    const state = root.suspendLiveAnnotationForScreenshot(
+      freezeFrameWasEnabled, preserveLiveZoom
+    )
+    if (!state)
+      return false
+    root.activeCaptureMode = SettingsData.screenshotMode === "display"
+      ? "display" : "region"
+    root.captureFromLive = true
+    root.captureLiveScreenName = state.liveScreenName
+    root.captureLiveAnnotations = root.copyAnnotations(state.annotations)
+    root.liveScreenshotSourceScreenName = state.liveScreenName
+    root.liveScreenshotSourceCapturePending = true
+    root.liveScreenshotSourceZoomRestorePending = preserveLiveZoom
+    root.prepareCapture()
+    return true
+  }
+
+  function suspendLiveAnnotationForScreenshot(
+    freezeFrameWasEnabled, preserveLiveZoom
+  ) {
+    if (!root.liveAnnotationActive || root.phase !== "annotate")
+      return null
+    root.pendingLiveCapture = false
+    if (root.currentAnnotation)
+      root.finishAnnotation(root.selectedScreen)
+    const state = root.snapshotLiveAnnotationState()
+    state.freezeFrame = freezeFrameWasEnabled
+    state.liveAnnotations = root.copyAnnotations(state.annotations)
+    root.suspendedLiveAnnotationState = state
+    root.liveAnnotations = root.copyAnnotations(state.annotations)
+    if (!preserveLiveZoom)
+      root.endLiveAnnotationZoom()
+    root.liveAnnotationActive = false
+    root.syncPassthroughShortcutBinding()
+    root.passthroughEnabled = false
+    root.presenterMode = ""
+    root.freezeFrame = false
+    root.clickHighlightVisible = false
+    root.liveScreenName = ""
+    root.resetCapture()
+    return state
+  }
+
+  function snapshotLiveAnnotationState() {
+    return {
+      liveScreenName: root.liveScreenName,
+      liveAnnotations: root.copyAnnotations(root.liveAnnotations),
+      liveCaptureSourceSize: root.liveCaptureSourceSize,
+      selectedScreen: root.selectedScreen,
+      cropGrabber: root.cropGrabber,
+      captureScaleX: root.captureScaleX,
+      captureScaleY: root.captureScaleY,
+      selectionStartX: root.selectionStartX,
+      selectionStartY: root.selectionStartY,
+      selectionEndX: root.selectionEndX,
+      selectionEndY: root.selectionEndY,
+      activeCaptureMode: root.activeCaptureMode,
+      magnifierEnabled: root.magnifierEnabled,
+      presenterMode: root.presenterMode,
+      freezeFrame: root.freezeFrame,
+      passthroughEnabled: root.passthroughEnabled,
+      clickHighlightVisible: root.clickHighlightVisible,
+      clickHighlightX: root.clickHighlightX,
+      clickHighlightY: root.clickHighlightY,
+      message: root.message,
+      annotationTool: root.annotationTool,
+      eraserMode: root.eraserMode,
+      annotationColor: root.annotationColor,
+      annotationWidth: root.annotationWidth,
+      shapeKind: root.shapeKind,
+      shapeStyle: root.shapeStyle,
+      polygonSides: root.polygonSides,
+      annotations: root.copyAnnotations(root.annotations),
+      nextCircleCount: root.nextCircleCount,
+      annotationHistory: root.annotationHistory.map(function(frame) {
+        return root.copyAnnotations(frame)
+      }),
+      annotationHistoryIndex: root.annotationHistoryIndex,
+      activeAnnotationIndex: root.activeAnnotationIndex,
+      selectedAnnotationIndexes: root.selectedAnnotationIndexes.slice(),
+      annotationSelectionAnchorIndex: root.annotationSelectionAnchorIndex
+    }
+  }
+
+  function restoreLiveAnnotationState(state) {
+    if (!state)
+      return
+    root.suspendedLiveAnnotationState = null
+    root.liveScreenName = state.liveScreenName
+    root.liveAnnotations = root.copyAnnotations(state.liveAnnotations)
+    root.liveCaptureSourceSize = state.liveCaptureSourceSize
+    root.selectedScreen = state.selectedScreen
+    root.cropGrabber = state.cropGrabber
+    root.captureScaleX = state.captureScaleX
+    root.captureScaleY = state.captureScaleY
+    root.selectionStartX = state.selectionStartX
+    root.selectionStartY = state.selectionStartY
+    root.selectionEndX = state.selectionEndX
+    root.selectionEndY = state.selectionEndY
+    root.activeCaptureMode = state.activeCaptureMode
+    root.magnifierEnabled = state.magnifierEnabled
+    root.presenterMode = state.presenterMode
+    root.freezeFrame = false
+    root.passthroughEnabled = state.passthroughEnabled
+    root.clickHighlightVisible = state.clickHighlightVisible
+    root.clickHighlightX = state.clickHighlightX
+    root.clickHighlightY = state.clickHighlightY
+    root.message = state.message
+    root.annotationTool = state.annotationTool
+    root.eraserMode = state.eraserMode
+    root.annotationColor = state.annotationColor
+    root.annotationWidth = state.annotationWidth
+    root.shapeKind = state.shapeKind
+    root.shapeStyle = state.shapeStyle
+    root.polygonSides = state.polygonSides
+    root.annotations = root.copyAnnotations(state.annotations)
+    root.nextCircleCount = state.nextCircleCount
+    root.annotationHistory = state.annotationHistory.map(function(frame) {
+      return root.copyAnnotations(frame)
+    })
+    root.annotationHistoryIndex = state.annotationHistoryIndex
+    root.activeAnnotationIndex = state.activeAnnotationIndex
+    root.selectedAnnotationIndexes = state.selectedAnnotationIndexes.slice()
+    root.annotationSelectionAnchorIndex =
+      state.annotationSelectionAnchorIndex
+    root.phase = "annotate"
+    root.liveAnnotationActive = true
+    root.syncPassthroughShortcutBinding()
+    root.freezeFrame = state.freezeFrame
+    if (root.clickHighlightVisible)
+      clickHighlightTimer.restart()
+  }
+
+  function failLiveScreenshotSource(path, message) {
+    root.queueLiveScreenshotSourceCleanup(path)
+    root.showResultMessage(message || qsTr(
+      "Could not capture the live screenshot source."
+    ))
+  }
+
+  function failLiveScreenshotSourceCapture(path, message) {
+    const state = root.suspendedLiveAnnotationState
+    root.queueLiveScreenshotSourceCleanup(path)
+    root.resetCapture()
+    if (state)
+      root.restoreLiveAnnotationState(state)
+    root.showResultMessage(message || qsTr(
+      "Could not capture a clean screenshot source."
+    ))
+  }
+
+  function failLiveScreenshotSourceLoad() {
+    root.resetCapture()
+    root.message = qsTr("Could not load the live screenshot source.")
+    root.phase = "error"
+    root.showResultMessage(root.message)
+  }
+
+  function queueLiveScreenshotSourceCleanup(path) {
+    if (!path)
+      return
+    const queue = root.liveScreenshotSourceCleanupQueue.slice()
+    queue.push(path)
+    root.liveScreenshotSourceCleanupQueue = queue
+    root.startLiveScreenshotSourceCleanup()
+  }
+
+  function cleanupLiveScreenshotSource() {
+    const path = root.captureLiveSourcePath
+    root.captureLiveSourcePath = ""
+    root.captureLiveSourceScreenName = ""
+    root.queueLiveScreenshotSourceCleanup(path)
+  }
+
+  function startLiveScreenshotSourceCleanup() {
+    if (liveScreenshotSourceCleanupProcess.running
+        || root.liveScreenshotSourceCleanupQueue.length === 0)
+      return
+    const queue = root.liveScreenshotSourceCleanupQueue.slice()
+    const path = queue.shift()
+    root.liveScreenshotSourceCleanupQueue = queue
+    liveScreenshotSourceCleanupProcess.command = ["rm", "-f", path]
+    liveScreenshotSourceCleanupProcess.running = true
+  }
+
+  function toggleLiveAnnotation() {
+    if (root.liveAnnotationActive) {
+      root.stopLiveAnnotation()
+      return true
+    }
+    if (root.phase !== "idle")
+      return false
+    const screen = Quickshell.screens.length > 0
+      ? Quickshell.screens[0] : null
+    if (!screen) {
+      root.message = qsTr("No display is available for live annotation.")
+      return false
+    }
+
+    const annotations = root.copyAnnotations(root.liveAnnotations)
+    root.liveScreenName = String(screen.name)
+    root.liveAnnotationActive = true
+    root.syncPassthroughShortcutBinding()
+    root.passthroughEnabled = false
+    root.presenterMode = ""
+    root.freezeFrame = false
+    root.clickHighlightVisible = false
+    root.prepareCapture()
+    root.liveAnnotations = annotations
+    root.annotations = root.copyAnnotations(root.liveAnnotations)
+    root.message = qsTr("Live annotation is ready")
+    return true
+  }
+
+  function stopLiveAnnotation() {
+    if (!root.liveAnnotationActive)
+      return
+    root.endLiveAnnotationZoom()
+    root.pendingLiveCapture = false
+    root.liveAnnotations = root.copyAnnotations(root.annotations)
+    root.liveAnnotationActive = false
+    root.syncPassthroughShortcutBinding()
+    root.passthroughEnabled = false
+    root.presenterMode = ""
+    root.freezeFrame = false
+    root.clickHighlightVisible = false
+    root.liveScreenName = ""
+    root.resetCapture()
+  }
+
+  function togglePassthrough() {
+    if (!root.liveAnnotationActive)
+      return false
+    if (!root.passthroughAvailable) {
+      root.resultMessage = qsTr(
+        "Pointer passthrough is unavailable; build the optional Qt input helper."
+      )
+      resultMessageTimer.restart()
+      return false
+    }
+    root.syncPassthroughShortcutBinding()
+    if (!root.passthroughEnabled)
+      root.endLiveAnnotationZoom()
+    root.passthroughEnabled = !root.passthroughEnabled
+    return true
+  }
+
+  function togglePresenterMode(mode) {
+    if (!root.liveAnnotationActive
+        || (mode !== "laser" && mode !== "spotlight"))
+      return false
+    root.presenterMode = root.presenterMode === mode ? "" : mode
+    return true
+  }
+
+  function toggleFreezeFrame() {
+    if (!root.liveAnnotationActive)
+      return false
+    root.freezeFrame = !root.freezeFrame
+    if (root.freezeFrame)
+      root.endLiveAnnotationZoom()
+    return true
+  }
+
+  function showClickHighlight(x, y) {
+    if (!root.liveAnnotationActive)
+      return
+    root.clickHighlightX = x
+    root.clickHighlightY = y
+    root.clickHighlightVisible = true
+    clickHighlightTimer.restart()
+  }
+
+  function outputReady(screen, viewport, sourceSize, cleanSourceFrameReady) {
     if (root.phase !== "preparing" || !screen)
       return
     const name = String(screen.name)
+    if (root.liveScreenshotSourceCapturePending
+        && name === root.liveScreenshotSourceScreenName) {
+      if (cleanSourceFrameReady !== true)
+        return
+      root.liveScreenshotSourceCapturePending = false
+      root.liveScreenshotSourceScreenName = ""
+      root.liveScreenshotSourceFrameReady(name)
+      root.restorePreservedLiveZoom(true)
+    } else if (root.liveScreenshotSourceCapturePending
+        && cleanSourceFrameReady === true) {
+      return
+    }
+    if (root.liveAnnotationActive) {
+      if (name !== root.liveScreenName)
+        return
+      root.selectedScreen = screen
+      root.cropGrabber = viewport
+      root.captureScaleX = sourceSize.width > 0
+        ? sourceSize.width / screen.width : 1
+      root.captureScaleY = sourceSize.height > 0
+        ? sourceSize.height / screen.height : 1
+      root.liveCaptureSourceSize = sourceSize
+      root.selectionStartX = 0
+      root.selectionStartY = 0
+      root.selectionEndX = screen.width
+      root.selectionEndY = screen.height
+      root.phase = "annotate"
+      root.message = qsTr("Draw on the live display · Capture opens the screenshot editor")
+      if (root.pendingLiveCapture) {
+        root.pendingLiveCapture = false
+        Qt.callLater(root.requestLiveScreenshot)
+      }
+      return
+    }
     if (root.readyScreenNames.indexOf(name) < 0)
       root.readyScreenNames = root.readyScreenNames.concat([name])
     if (SettingsData.screenshotRememberRegion
@@ -392,17 +840,25 @@ Singleton {
         screen.height, root.selectionStartY + root.lastSelection.height
       )
     }
-    if (root.readyScreenNames.length >= Quickshell.screens.length) {
-      root.phase = "select"
-      root.message = root.activeCaptureMode === "display"
-        ? qsTr("Click a display to capture its full screen")
-        : qsTr("Drag region or Enter edits full frame")
-    }
+    root.finishScreenshotPreparationIfReady()
+  }
+
+  function finishScreenshotPreparationIfReady() {
+    if (root.phase !== "preparing" || root.liveAnnotationActive
+        || root.liveScreenshotSourceRestoreAnimationPending
+        || root.readyScreenNames.length < Quickshell.screens.length)
+      return
+    root.phase = "select"
+    root.message = root.activeCaptureMode === "display"
+      ? qsTr("Click a display to capture its full screen")
+      : qsTr("Drag region or Enter edits full frame")
   }
 
   function beginSelection(screen, x, y, viewport, sourceSize) {
     if (root.phase !== "select" || !screen)
       return
+    root.zoomExportBaseState = null
+    root.zoomExportApplied = false
     const previousScreen = root.selectedScreen
     root.selectedScreen = screen
     root.cropGrabber = viewport
@@ -514,6 +970,8 @@ Singleton {
     if (root.phase !== "select" || root.selectedScreen !== screen
         || !root.hasSelection)
       return
+    root.zoomExportBaseState = null
+    root.zoomExportApplied = false
     root.selectionGesture = "resize"
     root.selectionHandle = handle
     root.selectionGestureX = x
@@ -552,11 +1010,106 @@ Singleton {
     }
   }
 
+  function setZoomViewport(screenName, width, height, zoom, panX, panY) {
+    root.zoomExportApplied = false
+    root.zoomViewport = {
+      screenName: String(screenName),
+      width: Number(width),
+      height: Number(height),
+      zoom: Number(zoom),
+      panX: Number(panX),
+      panY: Number(panY)
+    }
+  }
+
+  function restoreZoomExportBaseState() {
+    const state = root.zoomExportBaseState
+    root.zoomExportBaseState = null
+    root.zoomExportApplied = false
+    if (!state || !root.selectedScreen
+        || state.screenName !== String(root.selectedScreen.name))
+      return
+    root.selectionStartX = state.startX
+    root.selectionStartY = state.startY
+    root.selectionEndX = state.endX
+    root.selectionEndY = state.endY
+    root.captureScaleX = state.scaleX
+    root.captureScaleY = state.scaleY
+  }
+
+  function applyZoomedExport() {
+    if (root.zoomExportApplied)
+      return true
+    if (root.zoomExportBaseState)
+      root.restoreZoomExportBaseState()
+    if (root.zoomExportMode === "off")
+      return true
+    const screen = root.selectedScreen
+    const viewport = root.zoomViewport
+    if (!screen || !viewport
+        || viewport.screenName !== String(screen.name)
+        || viewport.zoom <= 1)
+      return true
+
+    const visibleLeft = Math.max(0, Math.min(
+      screen.width, -viewport.panX / viewport.zoom
+    ))
+    const visibleTop = Math.max(0, Math.min(
+      screen.height, -viewport.panY / viewport.zoom
+    ))
+    const visibleRight = Math.max(visibleLeft, Math.min(
+      screen.width, (viewport.width - viewport.panX) / viewport.zoom
+    ))
+    const visibleBottom = Math.max(visibleTop, Math.min(
+      screen.height, (viewport.height - viewport.panY) / viewport.zoom
+    ))
+    const selectedLeft = root.selectionX
+    const selectedTop = root.selectionY
+    const selectedRight = selectedLeft + root.selectionWidth
+    const selectedBottom = selectedTop + root.selectionHeight
+    const cropLeft = Math.max(visibleLeft, selectedLeft)
+    const cropTop = Math.max(visibleTop, selectedTop)
+    const cropRight = Math.min(visibleRight, selectedRight)
+    const cropBottom = Math.min(visibleBottom, selectedBottom)
+    const cropWidth = cropRight - cropLeft
+    const cropHeight = cropBottom - cropTop
+    if (cropWidth < 2 || cropHeight < 2) {
+      root.showResultMessage(qsTr(
+        "The zoomed view does not overlap the selected screenshot area."
+      ))
+      return false
+    }
+
+    const targetWidth = root.selectionWidth * root.captureScaleX
+    const targetHeight = root.selectionHeight * root.captureScaleY
+    root.zoomExportBaseState = {
+      screenName: String(screen.name),
+      startX: root.selectionStartX,
+      startY: root.selectionStartY,
+      endX: root.selectionEndX,
+      endY: root.selectionEndY,
+      scaleX: root.captureScaleX,
+      scaleY: root.captureScaleY
+    }
+    root.selectionStartX = cropLeft
+    root.selectionStartY = cropTop
+    root.selectionEndX = cropRight
+    root.selectionEndY = cropBottom
+    if (root.zoomExportMode === "scaled-frame") {
+      root.captureScaleX = targetWidth / cropWidth
+      root.captureScaleY = targetHeight / cropHeight
+    }
+    root.zoomExportApplied = true
+    return true
+  }
+
   function confirm(copyToClipboard) {
     if ((root.phase !== "select" && root.phase !== "annotate")
         || !root.hasSelection || !root.cropGrabber)
       return
     if (mkdirProcess.running)
+      return
+    if (!root.applyZoomedExport())
       return
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
     const requestedFormat = ["png", "webp", "avif"].indexOf(
@@ -579,6 +1132,8 @@ Singleton {
       return
     if (mkdirProcess.running)
       return
+    if (!root.applyZoomedExport())
+      return
     const isJpegPath = /\.jpe?g$/i.test(String(path))
     root.outputPath = isJpegPath
       ? String(path).replace(/\.jpe?g$/i, ".png") : path
@@ -600,6 +1155,8 @@ Singleton {
         || !root.hasSelection || !root.cropGrabber || copyProcess.running
         || copyCleanupProcess.running)
       return
+    if (!root.applyZoomedExport())
+      return
     root.copySequence++
     root.copyOnly = true
     root.copyAfterSave = false
@@ -613,6 +1170,74 @@ Singleton {
     Qt.callLater(root.saveCapturedImage)
   }
 
+  function copyScreenshotText() {
+    if ((root.phase !== "select" && root.phase !== "annotate")
+        || !root.hasSelection || !root.cropGrabber
+        || root.textCopyCapturePending
+        || screenshotTextProcess.running
+        || screenshotTextClipboardProcess.running
+        || screenshotTextCleanupProcess.running)
+      return
+
+    root.textCopySequence++
+    const captureSequence = root.textCopySequence
+    root.textCopyImagePath = String(StandardPaths.writableLocation(
+      StandardPaths.TempLocation
+    )).replace(/^file:\/\//, "") + "/myquickshell-screenshot-text-"
+      + Date.now() + "-" + root.textCopySequence + ".png"
+    root.textCopyReturnPhase = root.phase
+    root.phase = "saving"
+    root.textCopyCapturePending = true
+    screenshotTextCaptureDelay.start()
+  }
+
+  function captureScreenshotTextImage(captureSequence) {
+    if (captureSequence !== root.textCopySequence
+        || !root.textCopyCapturePending || root.phase !== "saving")
+      return
+
+    const grabber = root.cropGrabber
+    const imagePath = root.textCopyImagePath
+    const captureSize = Qt.size(
+      Math.max(1, Math.round(root.selectionWidth * root.captureScaleX)),
+      Math.max(1, Math.round(root.selectionHeight * root.captureScaleY))
+    )
+    if (!grabber || !grabber.grabToImage(function(result) {
+      if (captureSequence !== root.textCopySequence
+          || !root.textCopyCapturePending)
+        return
+      root.textCopyCapturePending = false
+      if (root.phase === "saving")
+        root.phase = root.textCopyReturnPhase
+      if (!result.saveToFile(imagePath)) {
+        root.resultMessage = qsTr("Could not prepare screenshot for text recognition.")
+        resultMessageTimer.restart()
+        root.cleanupScreenshotTextImage()
+        return
+      }
+      screenshotTextProcess.command = [
+        "tesseract", imagePath, "stdout"
+      ]
+      screenshotTextProcess.running = true
+    }, captureSize)) {
+      root.textCopyCapturePending = false
+      if (root.phase === "saving")
+        root.phase = root.textCopyReturnPhase
+      root.resultMessage = qsTr("Could not capture screenshot for text recognition.")
+      resultMessageTimer.restart()
+      root.cleanupScreenshotTextImage()
+    }
+  }
+
+  function cleanupScreenshotTextImage() {
+    if (!root.textCopyImagePath || screenshotTextCleanupProcess.running)
+      return
+    screenshotTextCleanupProcess.command = [
+      "rm", "-f", root.textCopyImagePath
+    ]
+    screenshotTextCleanupProcess.running = true
+  }
+
   function directoryForPath(path) {
     const index = String(path).lastIndexOf("/")
     if (index <= 0)
@@ -624,6 +1249,12 @@ Singleton {
     if (root.phase !== "select" || !root.hasSelection)
       return
     root.phase = "annotate"
+    if (root.captureFromLive && root.selectedScreen
+        && String(root.selectedScreen.name) === root.captureLiveScreenName) {
+      root.annotations = root.copyAnnotations(root.captureLiveAnnotations)
+      root.annotationHistory = [root.copyAnnotations(root.annotations)]
+      root.annotationHistoryIndex = 0
+    }
     root.message = qsTr("Choose a tool, then draw inside the selection")
   }
 
@@ -1071,6 +1702,8 @@ Singleton {
   function beginAnnotation(screen, x, y, modifiers) {
     if (root.phase !== "annotate" || root.selectedScreen !== screen)
       return
+    if (root.liveAnnotationActive && root.presenterMode !== "")
+      return
     if (root.annotationTool === "select") {
       const index = root.annotationAt(x, y)
       const modifierFlags = Number(modifiers) || 0
@@ -1404,6 +2037,16 @@ Singleton {
   }
 
   function resetCapture() {
+    liveScreenshotSourceZoomRestoreDelay.stop()
+    root.liveScreenshotSourceRestoreAnimationPending = false
+    root.restorePreservedLiveZoom(false)
+    screenshotTextCaptureDelay.stop()
+    root.zoomExportApplied = false
+    root.zoomExportBaseState = null
+    root.liveScreenshotSourceCapturePending = false
+    root.liveScreenshotSourceScreenName = ""
+    root.textCopySequence++
+    root.textCopyCapturePending = false
     root.clearPixelSampleSource()
     root.webpSourcePath = ""
     root.webpEncodeSucceeded = false
@@ -1432,15 +2075,25 @@ Singleton {
     root.annotationHistoryIndex = 0
     root.selectedScreen = null
     root.cropGrabber = null
+    root.captureFromLive = false
+    root.captureLiveScreenName = ""
+    root.captureLiveAnnotations = []
+    root.cleanupLiveScreenshotSource()
     root.phase = "idle"
     root.message = ""
   }
 
   function cancel() {
+    if (root.liveAnnotationActive) {
+      root.stopLiveAnnotation()
+      return
+    }
     if (root.phase === "idle")
       return
     captureDelayTimer.stop()
     root.resetCapture()
+    if (root.suspendedLiveAnnotationState)
+      root.restoreLiveAnnotationState(root.suspendedLiveAnnotationState)
   }
 
   function saveCapturedImage() {
@@ -1530,6 +2183,8 @@ Singleton {
     root.resetCapture()
     root.resultMessage = qsTr("Screenshot saved: %1").arg(savedPath)
     resultMessageTimer.restart()
+    if (root.suspendedLiveAnnotationState)
+      root.restoreLiveAnnotationState(root.suspendedLiveAnnotationState)
     if (shouldCopy)
       root.copyFileToClipboard(savedPath, false)
   }
@@ -1557,9 +2212,177 @@ Singleton {
     Hyprland.dispatch("function() " + statement + " end")
   }
 
+  function setLiveAnnotationZoomScale(scale) {
+    if (!root.liveAnnotationActive || root.freezeFrame)
+      return false
+
+    const requestedScale = Math.max(1, Math.min(8, Number(scale) || 1))
+    if (requestedScale <= 1) {
+      root.endLiveAnnotationZoom()
+      return true
+    }
+
+    if (root.passthroughEnabled) {
+      root.message = qsTr("Live zoom is unavailable while pointer passthrough is on.")
+      return false
+    }
+
+    root.pendingLiveAnnotationZoomScale = requestedScale
+    root.liveAnnotationZoomError = ""
+    if (root.liveAnnotationZoomConfigPending)
+      return true
+    if (!root.liveAnnotationZoomOriginalConfig) {
+      root.liveAnnotationZoomConfigPending = true
+      root.liveAnnotationZoomConfigIndex = 0
+      root.liveAnnotationZoomConfigValues = []
+      liveAnnotationZoomConfigProcess.command = [
+        "hyprctl", "-j", "getoption",
+        root.liveAnnotationZoomConfigOptions[0]
+      ]
+      liveAnnotationZoomConfigProcess.running = true
+      return true
+    }
+
+    root.applyLiveAnnotationZoomScale()
+    return true
+  }
+
+  function applyLiveAnnotationZoomScale() {
+    if (!root.liveAnnotationActive || !root.liveAnnotationZoomOriginalConfig)
+      return
+
+    const original = root.liveAnnotationZoomOriginalConfig
+    const factor = Math.min(
+      10, original.factor * root.pendingLiveAnnotationZoomScale
+    )
+    root.liveAnnotationZoomFactor = factor
+    root.liveAnnotationZoomScale = factor / original.factor
+    root.liveAnnotationZoomConfigApplied = true
+    root.dispatchLua(
+      "hl.config({ cursor = { zoom_factor = " + factor
+        + ", zoom_rigid = false, zoom_detached_camera = false }})"
+    )
+  }
+
+  function completeLiveAnnotationZoomConfigQuery(exitCode, stdout, stderr) {
+    if (!root.liveAnnotationZoomConfigPending)
+      return
+    if (!root.liveAnnotationActive) {
+      root.liveAnnotationZoomConfigPending = false
+      return
+    }
+    if (exitCode !== 0) {
+      root.failLiveAnnotationZoomConfig(stderr.trim()
+        || qsTr("could not read Hyprland zoom settings"))
+      return
+    }
+
+    let option
+    try {
+      option = JSON.parse(stdout)
+    } catch (error) {
+      root.failLiveAnnotationZoomConfig(
+        qsTr("Hyprland returned invalid zoom settings")
+      )
+      return
+    }
+    if (!option || typeof option !== "object") {
+      root.failLiveAnnotationZoomConfig(
+        qsTr("Hyprland returned invalid zoom settings")
+      )
+      return
+    }
+
+    const index = root.liveAnnotationZoomConfigIndex
+    const values = root.liveAnnotationZoomConfigValues.slice()
+    if (index === 0) {
+      const factor = Number(option.float)
+      if (!Number.isFinite(factor) || factor < 1 || factor > 10) {
+        root.failLiveAnnotationZoomConfig(
+          qsTr("Hyprland returned incomplete zoom settings")
+        )
+        return
+      }
+      values.push(factor)
+    } else {
+      if (typeof option.bool !== "boolean") {
+        root.failLiveAnnotationZoomConfig(
+          qsTr("Hyprland returned incomplete zoom settings")
+        )
+        return
+      }
+      values.push(option.bool)
+    }
+    root.liveAnnotationZoomConfigValues = values
+    if (index + 1 < root.liveAnnotationZoomConfigOptions.length) {
+      root.liveAnnotationZoomConfigIndex = index + 1
+      Qt.callLater(function() {
+        if (!root.liveAnnotationZoomConfigPending)
+          return
+        liveAnnotationZoomConfigProcess.command = [
+          "hyprctl", "-j", "getoption",
+          root.liveAnnotationZoomConfigOptions[root.liveAnnotationZoomConfigIndex]
+        ]
+        liveAnnotationZoomConfigProcess.running = true
+      })
+      return
+    }
+
+    root.liveAnnotationZoomConfigPending = false
+    root.liveAnnotationZoomOriginalConfig = {
+      factor: values[0],
+      rigid: values[1],
+      detachedCamera: values[2]
+    }
+    root.applyLiveAnnotationZoomScale()
+  }
+
+  function failLiveAnnotationZoomConfig(detail) {
+    root.liveAnnotationZoomConfigPending = false
+    root.liveAnnotationZoomConfigValues = []
+    root.pendingLiveAnnotationZoomScale = 1
+    root.liveAnnotationZoomError = detail
+    root.message = qsTr("Live zoom unavailable: %1").arg(detail)
+    console.warn("ScreenshotService: unable to read Hyprland zoom settings.",
+      detail)
+  }
+
+  function endLiveAnnotationZoom() {
+    const original = root.liveAnnotationZoomOriginalConfig
+    root.liveAnnotationZoomConfigPending = false
+    if (original && root.liveAnnotationZoomConfigApplied) {
+      root.dispatchLua(
+        "hl.config({ cursor = { zoom_factor = " + original.factor
+          + ", zoom_rigid = " + (original.rigid ? "true" : "false")
+          + ", zoom_detached_camera = "
+          + (original.detachedCamera ? "true" : "false") + " }})"
+      )
+    }
+    root.liveAnnotationZoomScale = 1
+    root.liveAnnotationZoomFactor = 1
+    root.liveAnnotationZoomOriginalConfig = null
+    root.liveAnnotationZoomConfigApplied = false
+    root.liveAnnotationZoomConfigIndex = 0
+    root.liveAnnotationZoomConfigValues = []
+    root.pendingLiveAnnotationZoomScale = 1
+    root.liveAnnotationZoomError = ""
+  }
+
   function setShortcutStatus(message, isError) {
     root.shortcutStatus = message
     root.shortcutStatusIsError = isError
+  }
+
+  function setRequestedShortcutStatus(message, isError) {
+    if (root.requestedShortcutAction === "liveAnnotation") {
+      root.liveAnnotationShortcutStatus = message
+      root.liveAnnotationShortcutStatusIsError = isError
+    } else if (root.requestedShortcutAction === "passthrough") {
+      root.passthroughShortcutStatus = message
+      root.passthroughShortcutStatusIsError = isError
+    } else {
+      root.setShortcutStatus(message, isError)
+    }
   }
 
   function startShortcutCheck() {
@@ -1568,12 +2391,87 @@ Singleton {
       return false
     root.shortcutCheckPending = true
     root.compositorShortcutConflict = false
-    root.setShortcutStatus(qsTr("Checking Hyprland shortcuts…"), false)
+    root.setRequestedShortcutStatus(
+      qsTr("Checking Hyprland shortcuts…"), false
+    )
     bindCheckProcess.running = true
     return true
   }
 
+  function restoreAuxiliaryShortcuts(force) {
+    if (force) {
+      if (root.activeLiveAnnotationShortcut)
+        root.unbindAuxiliaryShortcut(root.activeLiveAnnotationShortcut)
+      if (root.boundPassthroughShortcut)
+        root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
+      root.activeLiveAnnotationShortcut = ""
+      root.activePassthroughShortcut = ""
+      root.boundPassthroughShortcut = ""
+    }
+    root.pendingLiveAnnotationShortcut =
+      SettingsData.liveAnnotationShortcut || "SUPER + X"
+    root.pendingPassthroughShortcut =
+      SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
+    root.auxiliaryShortcutQueue = [
+      {
+        action: "liveAnnotation",
+        shortcut: SettingsData.liveAnnotationShortcut || "SUPER + X"
+      },
+      {
+        action: "passthrough",
+        shortcut: SettingsData.annotationPassthroughShortcut
+          || "ALT + SHIFT + X"
+      }
+    ]
+    auxiliaryShortcutTimer.start()
+  }
+
+  function checkNextAuxiliaryShortcut() {
+    if (root.auxiliaryShortcutQueue.length === 0)
+      return
+    if (root.shortcutCheckPending || bindCheckProcess.running
+        || configBindCheckProcess.running) {
+      auxiliaryShortcutTimer.start()
+      return
+    }
+
+    const queue = root.auxiliaryShortcutQueue.slice()
+    const request = queue.shift()
+    root.auxiliaryShortcutQueue = queue
+    root.requestedShortcutAction = request.action
+    root.requestedShortcut = WallpaperService.canonicalShortcut(
+      request.shortcut
+    )
+    root.shortcutApplyPending = false
+    if (!root.requestedShortcut) {
+      root.setRequestedShortcutStatus(
+        qsTr("The saved shortcut is invalid."),
+        true
+      )
+      auxiliaryShortcutTimer.start()
+      return
+    }
+    const active = request.action === "liveAnnotation"
+      ? root.activeLiveAnnotationShortcut
+      : root.activePassthroughShortcut
+    if (active === root.requestedShortcut) {
+      auxiliaryShortcutTimer.start()
+      return
+    }
+    if (WorkspacesService.backend !== "hyprland") {
+      root.setRequestedShortcutStatus(
+        qsTr("This shortcut requires a Hyprland session."),
+        true
+      )
+      auxiliaryShortcutTimer.start()
+      return
+    }
+    if (!root.startShortcutCheck())
+      auxiliaryShortcutTimer.start()
+  }
+
   function restoreConfiguredShortcut(force) {
+    root.requestedShortcutAction = "screenshot"
     if (root.shortcutCheckPending || root.shortcutApplyPending)
       return
     if (WorkspacesService.backend !== "hyprland") {
@@ -1619,13 +2517,95 @@ Singleton {
       + root.luaString("MyQuickshell screenshot tool") + " })")
   }
 
+  function bindAuxiliaryShortcut(shortcut, action) {
+    const ipcCall = action === "liveAnnotation"
+      ? "annotation toggle" : "annotation passthrough"
+    const description = action === "liveAnnotation"
+      ? "MyQuickshell live annotation" : "MyQuickshell pointer passthrough"
+    const command = "qs -p " + root.shellQuote(Quickshell.shellDir)
+      + " ipc call " + ipcCall
+    root.dispatchLua("hl.bind("
+      + root.luaString(shortcut)
+      + ", hl.dsp.exec_cmd(" + root.luaString(command) + ")"
+      + ", { description = " + root.luaString(description) + " })")
+  }
+
   function unbindScreenshotShortcut(shortcut) {
     if (shortcut)
       root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + ")")
   }
 
+  function unbindAuxiliaryShortcut(shortcut) {
+    if (shortcut)
+      root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + ")")
+  }
+
+  function syncPassthroughShortcutBinding() {
+    const shouldBind = root.liveAnnotationActive
+      && root.activePassthroughShortcut !== ""
+    if (!shouldBind) {
+      if (root.boundPassthroughShortcut)
+        root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
+      root.boundPassthroughShortcut = ""
+      return
+    }
+
+    if (root.boundPassthroughShortcut === root.activePassthroughShortcut)
+      return
+    if (root.boundPassthroughShortcut)
+      root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
+    root.bindAuxiliaryShortcut(root.activePassthroughShortcut, "passthrough")
+    root.boundPassthroughShortcut = root.activePassthroughShortcut
+  }
+
   function activateRequestedShortcut() {
     const requested = root.requestedShortcut
+    const action = root.requestedShortcutAction
+    if (action !== "screenshot") {
+      const previous = action === "liveAnnotation"
+        ? root.activeLiveAnnotationShortcut
+        : root.activePassthroughShortcut
+
+      const settingKey = action === "liveAnnotation"
+        ? "liveAnnotationShortcut" : "annotationPassthroughShortcut"
+      const updates = {}
+      updates[settingKey] = requested
+      if (root.shortcutApplyPending
+          && !SettingsData.setMany(updates)) {
+        root.shortcutCheckPending = false
+        root.shortcutApplyPending = false
+        root.setRequestedShortcutStatus(
+          qsTr("Could not save the shortcut; the previous bind was restored."),
+          true
+        )
+        auxiliaryShortcutTimer.start()
+        return
+      }
+
+      if (action === "liveAnnotation") {
+        root.bindAuxiliaryShortcut(requested, action)
+        if (previous && previous !== requested)
+          root.unbindAuxiliaryShortcut(previous)
+        root.activeLiveAnnotationShortcut = requested
+        root.liveAnnotationShortcutStatus =
+          qsTr("Applied: %1").arg(requested)
+        root.liveAnnotationShortcutStatusIsError = false
+      } else {
+        root.activePassthroughShortcut = requested
+        root.syncPassthroughShortcutBinding()
+        root.passthroughShortcutStatus =
+          root.liveAnnotationActive
+            ? qsTr("Applied: %1").arg(requested)
+            : qsTr("Saved; only bound during live annotation: %1")
+              .arg(requested)
+        root.passthroughShortcutStatusIsError = false
+      }
+      root.shortcutCheckPending = false
+      root.shortcutApplyPending = false
+      auxiliaryShortcutTimer.start()
+      return
+    }
+
     const previous = root.activeShortcut
     root.bindScreenshotShortcut(requested)
     if (previous && previous !== requested)
@@ -1644,6 +2624,7 @@ Singleton {
         qsTr("The shortcut could not be saved; the previous bind was restored."),
         true
       )
+      auxiliaryShortcutTimer.start()
       return
     }
 
@@ -1656,11 +2637,13 @@ Singleton {
       qsTr("Shortcut applied: %1").arg(requested),
       false
     )
+    auxiliaryShortcutTimer.start()
   }
 
   function beginShortcutCapture() {
     if (root.shortcutCheckPending || root.shortcutApplyPending)
       return
+    root.shortcutCaptureAction = "screenshot"
     root.shortcutCaptureActive = true
     root.setShortcutStatus(
       qsTr("Press a modifier and a letter, number, or F1–F12. Esc cancels."),
@@ -1669,8 +2652,14 @@ Singleton {
   }
 
   function cancelShortcutCapture() {
+    const action = root.shortcutCaptureAction
     root.shortcutCaptureActive = false
-    root.setShortcutStatus(qsTr("Shortcut capture canceled."), false)
+    root.requestedShortcutAction = action
+    root.setRequestedShortcutStatus(
+      qsTr("Shortcut capture canceled."), false
+    )
+    root.requestedShortcutAction = "screenshot"
+    root.shortcutCaptureAction = "screenshot"
   }
 
   function captureShortcut(key, modifiers) {
@@ -1702,14 +2691,64 @@ Singleton {
     }
 
     parts.push(keyName)
-    root.pendingShortcut = parts.join(" + ")
+    const captured = parts.join(" + ")
+    if (root.shortcutCaptureAction === "liveAnnotation")
+      root.pendingLiveAnnotationShortcut = captured
+    else if (root.shortcutCaptureAction === "passthrough")
+      root.pendingPassthroughShortcut = captured
+    else
+      root.pendingShortcut = captured
     root.shortcutCaptureActive = false
-    root.setShortcutStatus(
+    const previousAction = root.requestedShortcutAction
+    root.requestedShortcutAction = root.shortcutCaptureAction
+    root.setRequestedShortcutStatus(
       qsTr("Captured %1. Apply it to check for conflicts.")
-        .arg(root.pendingShortcut),
+        .arg(captured),
       false
     )
+    root.requestedShortcutAction = previousAction
     return true
+  }
+
+  function beginAuxiliaryShortcutCapture(action) {
+    if (action !== "liveAnnotation" && action !== "passthrough")
+      return
+    if (root.shortcutCheckPending || root.shortcutApplyPending)
+      return
+    root.shortcutCaptureAction = action
+    root.shortcutCaptureActive = true
+    root.requestedShortcutAction = action
+    root.setRequestedShortcutStatus(
+      qsTr("Press a modifier and a letter, number, or F1–F12. Esc cancels."),
+      false
+    )
+    root.requestedShortcutAction = "screenshot"
+  }
+
+  function applyAuxiliaryShortcut(action) {
+    if (action !== "liveAnnotation" && action !== "passthrough")
+      return false
+    if (root.shortcutCaptureActive || root.shortcutCheckPending
+        || root.shortcutApplyPending)
+      return false
+
+    root.requestedShortcutAction = action
+    const pending = action === "liveAnnotation"
+      ? root.pendingLiveAnnotationShortcut
+      : root.pendingPassthroughShortcut
+    const shortcut = WallpaperService.canonicalShortcut(pending)
+    if (!shortcut) {
+      root.setRequestedShortcutStatus(
+        qsTr("Choose a supported shortcut with at least one modifier."),
+        true
+      )
+      return false
+    }
+    root.requestedShortcut = shortcut
+    root.shortcutApplyPending = true
+    if (!root.startShortcutCheck())
+      root.shortcutApplyPending = false
+    return root.shortcutApplyPending
   }
 
   function applyShortcut() {
@@ -1723,6 +2762,7 @@ Singleton {
     if (root.shortcutCheckPending || root.shortcutApplyPending)
       return false
 
+    root.requestedShortcutAction = "screenshot"
     const shortcut = WallpaperService.canonicalShortcut(root.pendingShortcut)
     if (!shortcut) {
       root.setShortcutStatus(
@@ -1770,12 +2810,13 @@ Singleton {
         const detail = bindCheckError.text.trim()
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
-        root.setShortcutStatus(
+        root.setRequestedShortcutStatus(
           detail
             ? qsTr("Not applied: couldn't check Hyprland binds. %1").arg(detail)
             : qsTr("Not applied: couldn't check Hyprland binds."),
           true
         )
+        auxiliaryShortcutTimer.start()
         console.warn("ScreenshotService: unable to check Hyprland binds; shortcut was not installed.",
           detail)
         return
@@ -1787,18 +2828,21 @@ Singleton {
       if (!result.valid || result.conflict) {
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
-        root.setShortcutStatus(
+        root.setRequestedShortcutStatus(
           !result.valid
             ? qsTr("Not applied: couldn't verify existing Hyprland binds.")
             : qsTr("Not applied: %1 is already in use.")
               .arg(root.requestedShortcut),
           true
         )
+        auxiliaryShortcutTimer.start()
         console.warn("ScreenshotService: shortcut is already in use or could not be verified; shortcut was not installed.",
           root.requestedShortcut)
         return
       }
-      root.setShortcutStatus(qsTr("Checking Hyprland Lua config…"), false)
+      root.setRequestedShortcutStatus(
+        qsTr("Checking Hyprland Lua config…"), false
+      )
       configBindCheckProcess.running = true
     }
   }
@@ -1827,12 +2871,13 @@ Singleton {
         const detail = configBindCheckError.text.trim()
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
-        root.setShortcutStatus(
+        root.setRequestedShortcutStatus(
           detail
             ? qsTr("Not applied: couldn't read the Hyprland Lua config. %1").arg(detail)
             : qsTr("Not applied: couldn't read the Hyprland Lua config."),
           true
         )
+        auxiliaryShortcutTimer.start()
         console.warn("ScreenshotService: unable to read the Hyprland Lua config; shortcut was not installed.",
           detail)
         return
@@ -1846,13 +2891,14 @@ Singleton {
       if (!result.valid || result.conflict) {
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
-        root.setShortcutStatus(
+        root.setRequestedShortcutStatus(
           !result.valid
             ? qsTr("Not applied: couldn't verify shortcut binds in the Lua config.")
             : qsTr("Not applied: %1 is already used in the Lua config.")
               .arg(root.requestedShortcut),
           true
         )
+        auxiliaryShortcutTimer.start()
         console.warn("ScreenshotService: shortcut is already in use or could not be verified in Lua config; shortcut was not installed.",
           root.requestedShortcut)
         return
@@ -1928,6 +2974,122 @@ Singleton {
         console.warn("ScreenshotService: could not remove temporary clipboard image",
           copyCleanupError.text.trim())
       root.startClipboardCopy()
+    }
+  }
+
+  Process {
+    id: screenshotTextProcess
+    command: []
+
+    stdout: StdioCollector {
+      id: screenshotTextOutput
+      waitForEnd: true
+    }
+
+    stderr: StdioCollector {
+      id: screenshotTextError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.resultMessage = qsTr("Text recognition failed. Check that Tesseract OCR is installed.")
+        console.warn("ScreenshotService: Tesseract OCR failed; install tesseract-ocr to copy screenshot text.",
+          screenshotTextError.text.trim())
+      } else {
+        root.textCopyClipboardText = screenshotTextOutput.text.trim()
+        if (root.textCopyClipboardText) {
+          screenshotTextClipboardProcess.command = [
+            "sh", "-c",
+            "printf '%s' \"$1\" | wl-copy --type text/plain;charset=utf-8",
+            "myquickshell-screenshot-text-copy",
+            root.textCopyClipboardText
+          ]
+          screenshotTextClipboardProcess.running = true
+        } else {
+          root.resultMessage = qsTr("No text found in the screenshot.")
+        }
+      }
+      resultMessageTimer.restart()
+      root.cleanupScreenshotTextImage()
+    }
+  }
+
+  Process {
+    id: screenshotTextClipboardProcess
+    command: []
+
+    stderr: StdioCollector {
+      id: screenshotTextClipboardError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      root.resultMessage = exitCode === 0
+        ? qsTr("Screenshot text copied to the clipboard.")
+        : qsTr("Could not copy recognized text. Install wl-clipboard.")
+      if (exitCode !== 0)
+        console.warn("ScreenshotService: could not copy recognized text; install wl-clipboard.",
+          screenshotTextClipboardError.text.trim())
+      resultMessageTimer.restart()
+      root.textCopyClipboardText = ""
+    }
+  }
+
+  Process {
+    id: liveScreenshotSourceCleanupProcess
+    command: []
+
+    stderr: StdioCollector {
+      id: liveScreenshotSourceCleanupError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        console.warn("ScreenshotService: could not remove live screenshot source",
+          liveScreenshotSourceCleanupError.text.trim())
+      root.startLiveScreenshotSourceCleanup()
+    }
+  }
+
+  Process {
+    id: liveAnnotationZoomConfigProcess
+    command: []
+
+    stdout: StdioCollector {
+      id: liveAnnotationZoomConfigOutput
+      waitForEnd: true
+    }
+
+    stderr: StdioCollector {
+      id: liveAnnotationZoomConfigErrorOutput
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      root.completeLiveAnnotationZoomConfigQuery(
+        exitCode,
+        liveAnnotationZoomConfigOutput.text,
+        liveAnnotationZoomConfigErrorOutput.text
+      )
+    }
+  }
+
+  Process {
+    id: screenshotTextCleanupProcess
+    command: []
+
+    stderr: StdioCollector {
+      id: screenshotTextCleanupError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        console.warn("ScreenshotService: could not remove temporary OCR image",
+          screenshotTextCleanupError.text.trim())
+      root.textCopyImagePath = ""
     }
   }
 
@@ -2169,6 +3331,37 @@ Singleton {
   }
 
   Timer {
+    id: liveScreenshotSourceZoomRestoreDelay
+    interval: 1000
+    repeat: false
+    onTriggered: {
+      root.liveScreenshotSourceRestoreAnimationPending = false
+      root.finishScreenshotPreparationIfReady()
+    }
+  }
+
+  Timer {
+    id: screenshotTextCaptureDelay
+    interval: 50
+    repeat: false
+    onTriggered: root.captureScreenshotTextImage(root.textCopySequence)
+  }
+
+  Timer {
+    id: auxiliaryShortcutTimer
+    interval: 100
+    repeat: false
+    onTriggered: root.checkNextAuxiliaryShortcut()
+  }
+
+  Timer {
+    id: clickHighlightTimer
+    interval: 600
+    repeat: false
+    onTriggered: root.clickHighlightVisible = false
+  }
+
+  Timer {
     id: preparationTimeout
     interval: 5000
     repeat: false
@@ -2183,8 +3376,10 @@ Singleton {
 
   Component.onCompleted: {
     root.lastSelection = SettingsData.screenshotLastRegion
-    if (SettingsData._hasLoaded)
+    if (SettingsData._hasLoaded) {
       Qt.callLater(root.restoreConfiguredShortcut)
+      Qt.callLater(root.restoreAuxiliaryShortcuts)
+    }
   }
 
   Connections {
@@ -2193,6 +3388,7 @@ Singleton {
       root.pendingShortcut = SettingsData.screenshotShortcut
         || root.defaultShortcut
       root.restoreConfiguredShortcut()
+      root.restoreAuxiliaryShortcuts()
     }
   }
 
@@ -2200,12 +3396,19 @@ Singleton {
     target: Hyprland
     function onRawEvent(event) {
       if (event.name === "configreloaded")
-        Qt.callLater(function() { root.restoreConfiguredShortcut(true) })
+        Qt.callLater(function() {
+          root.restoreConfiguredShortcut(true)
+          root.restoreAuxiliaryShortcuts(true)
+        })
     }
   }
 
   Component.onDestruction: {
     if (root.activeShortcut)
       root.unbindScreenshotShortcut(root.activeShortcut)
+    if (root.activeLiveAnnotationShortcut)
+      root.unbindAuxiliaryShortcut(root.activeLiveAnnotationShortcut)
+    if (root.boundPassthroughShortcut)
+      root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
   }
 }

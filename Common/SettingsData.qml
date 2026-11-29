@@ -14,7 +14,7 @@ import "Settings/SpecUtil.js" as Util
 Singleton {
   id: root
 
-  readonly property int settingsConfigVersion: 12
+  readonly property int settingsConfigVersion: 14
   readonly property string _configDir: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/myquickshell"
   readonly property string settingsPath: _configDir + "/settings.json"
 
@@ -83,6 +83,8 @@ Singleton {
   property string wallpaperShortcut: ""
   property string screenshotDirectory: ""
   property string screenshotShortcut: "SUPER + SHIFT + S"
+  property string liveAnnotationShortcut: "SUPER + X"
+  property string annotationPassthroughShortcut: "ALT + SHIFT + X"
   property bool screenshotClipboard: true
   property string screenshotMode: "region"
   property int screenshotDelaySeconds: 0

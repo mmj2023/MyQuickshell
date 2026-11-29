@@ -132,6 +132,11 @@ function migrateToVersion(obj, targetVersion) {
         });
         settings.barRightWidgets = rightWidgetsWithScreenshot;
     }
+    if (currentVersion < 14 &&
+        (settings.annotationPassthroughShortcut === "SUPER + SHIFT + X" ||
+         settings.annotationPassthroughShortcut === "SHIFT + X")) {
+        settings.annotationPassthroughShortcut = "ALT + SHIFT + X";
+    }
     settings.configVersion = targetVersion;
     return settings;
 }

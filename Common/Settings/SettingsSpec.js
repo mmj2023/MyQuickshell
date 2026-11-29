@@ -99,6 +99,8 @@ var SPEC = {
     wallpaperShortcut: { def: "" },
     screenshotDirectory: { def: "" },
     screenshotShortcut: { def: "SUPER + SHIFT + S" },
+    liveAnnotationShortcut: { def: "SUPER + X" },
+    annotationPassthroughShortcut: { def: "ALT + SHIFT + X" },
     screenshotClipboard: { def: true },
     screenshotMode: { def: "region" },
     screenshotDelaySeconds: { def: 0 },
