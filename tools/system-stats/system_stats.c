@@ -3,11 +3,14 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 typedef struct {
   char **items;
@@ -105,6 +108,299 @@ static bool emit_memory(const char *proc_root) {
   bool ok = !ferror(file);
   free(line);
   fclose(file);
+  return ok;
+}
+
+static bool parse_unsigned_value(const char *text, uint64_t *value) {
+  if (text == NULL || *text == '\0' || *text == '-')
+    return false;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long parsed = strtoull(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0')
+    return false;
+  *value = (uint64_t)parsed;
+  return true;
+}
+
+static bool parse_signed_value(const char *text, int64_t *value) {
+  if (text == NULL || *text == '\0')
+    return false;
+  errno = 0;
+  char *end = NULL;
+  long long parsed = strtoll(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0')
+    return false;
+  *value = (int64_t)parsed;
+  return true;
+}
+
+static bool read_process_stat(const char *path, pid_t *parent_pid,
+                              uint64_t *cpu_ticks, uint64_t *start_ticks,
+                              uint64_t *resident_pages, char *state,
+                              char *name, size_t name_capacity) {
+  FILE *file = fopen(path, "r");
+  if (file == NULL)
+    return false;
+
+  char *line = NULL;
+  size_t capacity = 0;
+  ssize_t length = getline(&line, &capacity, file);
+  fclose(file);
+  if (length < 0) {
+    free(line);
+    return false;
+  }
+
+  char *open = strchr(line, '(');
+  char *close = strrchr(line, ')');
+  if (open == NULL || close == NULL || close <= open || close[1] != ' ') {
+    free(line);
+    return false;
+  }
+  size_t name_length = (size_t)(close - open - 1);
+  if (name_length >= name_capacity)
+    name_length = name_capacity - 1;
+  memcpy(name, open + 1, name_length);
+  name[name_length] = '\0';
+
+  char *fields[22] = {0};
+  size_t field_count = 0;
+  char *save = NULL;
+  for (char *field = strtok_r(close + 2, " \t\r\n", &save);
+       field != NULL && field_count < sizeof(fields) / sizeof(fields[0]);
+       field = strtok_r(NULL, " \t\r\n", &save))
+    fields[field_count++] = field;
+
+  int64_t parsed_parent = 0;
+  int64_t parsed_resident = 0;
+  uint64_t user_ticks = 0;
+  uint64_t system_ticks = 0;
+  bool valid = field_count >= 22 && fields[0][0] != '\0'
+      && parse_signed_value(fields[1], &parsed_parent)
+      && parse_unsigned_value(fields[11], &user_ticks)
+      && parse_unsigned_value(fields[12], &system_ticks)
+      && parse_unsigned_value(fields[19], start_ticks)
+      && parse_signed_value(fields[21], &parsed_resident)
+      && parsed_parent >= 0;
+  if (!valid) {
+    free(line);
+    return false;
+  }
+
+  if (UINT64_MAX - user_ticks < system_ticks) {
+    free(line);
+    return false;
+  }
+  *parent_pid = (pid_t)parsed_parent;
+  *cpu_ticks = user_ticks + system_ticks;
+  *resident_pages = parsed_resident > 0 ? (uint64_t)parsed_resident : 0;
+  *state = fields[0][0];
+  free(line);
+  return true;
+}
+
+static bool read_process_uid(const char *path, uid_t *uid) {
+  FILE *file = fopen(path, "r");
+  if (file == NULL)
+    return false;
+
+  char *line = NULL;
+  size_t capacity = 0;
+  ssize_t length;
+  bool found = false;
+  while ((length = getline(&line, &capacity, file)) >= 0) {
+    (void)length;
+    if (strncmp(line, "Uid:", 4) != 0)
+      continue;
+    char *value = line + 4;
+    while (isspace((unsigned char)*value))
+      value++;
+    uint64_t parsed = 0;
+    if (parse_unsigned_value(strtok(value, " \t\r\n"), &parsed)
+        && parsed <= (uint64_t)(uid_t)-1) {
+      *uid = (uid_t)parsed;
+      found = true;
+    }
+    break;
+  }
+  free(line);
+  fclose(file);
+  return found;
+}
+
+static char *read_process_command(const char *path, const char *fallback) {
+  FILE *file = fopen(path, "r");
+  if (file == NULL)
+    return strdup(fallback);
+
+  size_t capacity = 4096;
+  char *command = malloc(capacity);
+  if (command == NULL) {
+    fclose(file);
+    return NULL;
+  }
+  size_t length = 0;
+  int character;
+  while (length + 1 < capacity && (character = fgetc(file)) != EOF) {
+    unsigned char value = (unsigned char)character;
+    command[length++] = value == '\0' ? ' ' : (char)value;
+  }
+  fclose(file);
+  while (length > 0 && command[length - 1] == ' ')
+    length--;
+  command[length] = '\0';
+  if (length == 0) {
+    free(command);
+    return strdup(fallback);
+  }
+  return command;
+}
+
+static void print_sanitized_field(const char *value) {
+  for (const unsigned char *character = (const unsigned char *)value;
+       *character != '\0';
+       character++) {
+    if (*character == '|' || *character == '\t' || *character == '\n'
+        || *character == '\r' || *character < 0x20)
+      putchar(' ');
+    else
+      putchar(*character);
+  }
+}
+
+static bool read_total_cpu_ticks(const char *proc_root, uint64_t *total) {
+  char path[4096];
+  if (!join_path(path, sizeof(path), proc_root, "stat"))
+    return false;
+  FILE *file = fopen(path, "r");
+  if (file == NULL)
+    return false;
+
+  char name[16];
+  unsigned long long counter = 0;
+  uint64_t sum = 0;
+  bool ok = fscanf(file, "%15s", name) == 1 && strcmp(name, "cpu") == 0;
+  for (size_t index = 0; ok && index < 8; index++) {
+    if (fscanf(file, "%llu", &counter) != 1
+        || UINT64_MAX - sum < (uint64_t)counter) {
+      ok = false;
+      break;
+    }
+    sum += (uint64_t)counter;
+  }
+  fclose(file);
+  if (ok)
+    *total = sum;
+  return ok;
+}
+
+static bool read_total_memory_kb(const char *proc_root, uint64_t *total) {
+  char path[4096];
+  if (!join_path(path, sizeof(path), proc_root, "meminfo"))
+    return false;
+  FILE *file = fopen(path, "r");
+  if (file == NULL)
+    return false;
+
+  char key[64];
+  unsigned long long value = 0;
+  bool found = false;
+  while (fscanf(file, "%63s %llu", key, &value) == 2) {
+    if (strcmp(key, "MemTotal:") == 0) {
+      *total = (uint64_t)value;
+      found = true;
+      break;
+    }
+    int character;
+    while ((character = fgetc(file)) != '\n' && character != EOF) {}
+  }
+  fclose(file);
+  return found && *total > 0;
+}
+
+static bool emit_process_list(const char *proc_root) {
+  uint64_t total_cpu_ticks = 0;
+  uint64_t total_memory_kb = 0;
+  if (!read_total_cpu_ticks(proc_root, &total_cpu_ticks)
+      || !read_total_memory_kb(proc_root, &total_memory_kb)) {
+    fprintf(stderr, "could not read CPU or memory counters from %s\n", proc_root);
+    return false;
+  }
+
+  long page_size = sysconf(_SC_PAGESIZE);
+  if (page_size <= 0)
+    page_size = 4096;
+  printf("SELF|%lu\n", (unsigned long)getuid());
+  printf("CPU_TOTAL|%llu\n", (unsigned long long)total_cpu_ticks);
+
+  DIR *directory = opendir(proc_root);
+  if (directory == NULL) {
+    fprintf(stderr, "could not open %s\n", proc_root);
+    return false;
+  }
+
+  struct dirent *entry;
+  while ((entry = readdir(directory)) != NULL) {
+    char *end = NULL;
+    errno = 0;
+    long parsed_pid = strtol(entry->d_name, &end, 10);
+    if (errno != 0 || end == entry->d_name || *end != '\0'
+        || parsed_pid <= 0 || parsed_pid > INT_MAX)
+      continue;
+
+    char suffix[128];
+    char stat_path[4096];
+    char status_path[4096];
+    char command_path[4096];
+    int length = snprintf(suffix, sizeof(suffix), "%ld/stat", parsed_pid);
+    if (length < 0 || (size_t)length >= sizeof(suffix)
+        || !join_path(stat_path, sizeof(stat_path), proc_root, suffix))
+      continue;
+    length = snprintf(suffix, sizeof(suffix), "%ld/status", parsed_pid);
+    if (length < 0 || (size_t)length >= sizeof(suffix)
+        || !join_path(status_path, sizeof(status_path), proc_root, suffix))
+      continue;
+    length = snprintf(suffix, sizeof(suffix), "%ld/cmdline", parsed_pid);
+    if (length < 0 || (size_t)length >= sizeof(suffix)
+        || !join_path(command_path, sizeof(command_path), proc_root, suffix))
+      continue;
+
+    pid_t parent_pid = 0;
+    uint64_t cpu_ticks = 0;
+    uint64_t start_ticks = 0;
+    uint64_t resident_pages = 0;
+    char state = '?';
+    char name[256];
+    uid_t uid = 0;
+    if (!read_process_stat(stat_path, &parent_pid, &cpu_ticks, &start_ticks,
+          &resident_pages, &state, name, sizeof(name))
+        || !read_process_uid(status_path, &uid))
+      continue;
+
+    if ((uint64_t)page_size > UINT64_MAX / (resident_pages ? resident_pages : 1))
+      continue;
+    uint64_t memory_kb = resident_pages * (uint64_t)page_size / 1024;
+    double memory_percent = (double)memory_kb / (double)total_memory_kb * 100.0;
+    char *command = read_process_command(command_path, name);
+    if (command == NULL) {
+      closedir(directory);
+      return false;
+    }
+
+    printf("PROCESS|%ld|%ld|%lu|%.2f|%llu|%c|",
+      parsed_pid, (long)parent_pid, (unsigned long)uid, memory_percent,
+      (unsigned long long)memory_kb, state);
+    print_sanitized_field(name);
+    putchar('|');
+    print_sanitized_field(command);
+    putchar('\n');
+    printf("TICKS|%ld|%llu|%llu\n", parsed_pid,
+      (unsigned long long)start_ticks, (unsigned long long)cpu_ticks);
+    free(command);
+  }
+  bool ok = !ferror(stdout);
+  closedir(directory);
   return ok;
 }
 
@@ -278,16 +574,20 @@ done:
 }
 
 static bool parse_arguments(int argc, char **argv, const char **proc_root,
-                            const char **sys_root) {
+                            const char **sys_root, bool *processes_only) {
   *proc_root = "/proc";
   *sys_root = "/sys";
+  *processes_only = false;
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--proc-root") == 0 && i + 1 < argc) {
+    if (strcmp(argv[i], "--processes") == 0) {
+      *processes_only = true;
+    } else if (strcmp(argv[i], "--proc-root") == 0 && i + 1 < argc) {
       *proc_root = argv[++i];
     } else if (strcmp(argv[i], "--sys-root") == 0 && i + 1 < argc) {
       *sys_root = argv[++i];
     } else {
-      fprintf(stderr, "usage: %s [--proc-root PATH] [--sys-root PATH]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--processes] [--proc-root PATH] [--sys-root PATH]\n",
+        argv[0]);
       return false;
     }
   }
@@ -297,8 +597,11 @@ static bool parse_arguments(int argc, char **argv, const char **proc_root,
 int main(int argc, char **argv) {
   const char *proc_root;
   const char *sys_root;
-  if (!parse_arguments(argc, argv, &proc_root, &sys_root))
+  bool processes_only;
+  if (!parse_arguments(argc, argv, &proc_root, &sys_root, &processes_only))
     return 2;
+  if (processes_only)
+    return emit_process_list(proc_root) ? 0 : 1;
   if (!emit_cpu_counters(proc_root)
       || !emit_memory(proc_root)
       || !emit_cpu_model_and_cores(proc_root))

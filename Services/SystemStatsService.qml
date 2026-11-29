@@ -42,6 +42,7 @@ Singleton {
   property var diskMounts: []
 
   property var _prevCpuCounters: ({})
+  property var _prevProcessCpuSample: null
   property var _prevGpuEngineCounters: ({})
   property var _prevGpuIdleCounters: ({})
   property real _gpuSampleTime: 0
@@ -56,7 +57,8 @@ Singleton {
   }
 
   function refresh() {
-    statsProc.running = true
+    if (!statsProc.running && !statsFallback.running)
+      statsProc.running = true
   }
 
   function refreshDisk() {
@@ -64,7 +66,7 @@ Singleton {
   }
 
   function refreshProcesses() {
-    if (root.overviewActive && !processProbe.running)
+    if (root.overviewActive && !processProbe.running && !processFallback.running)
       processProbe.running = true
   }
 
@@ -473,6 +475,8 @@ Singleton {
 
   function handleProcesses(output) {
     const processes = []
+    const processTicks = ({})
+    let totalCpuTicks = -1
     root.processListError = ""
     for (const line of String(output).split(/\r?\n/)) {
       const trimmed = line.trim()
@@ -484,27 +488,103 @@ Singleton {
           root.currentUid = uid
         continue
       }
-      const match = /^(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/.exec(trimmed)
+      if (trimmed.startsWith("SELF|")) {
+        const uid = Number(trimmed.slice("SELF|".length))
+        if (Number.isInteger(uid) && uid >= 0)
+          root.currentUid = uid
+        continue
+      }
+      if (trimmed.startsWith("CPU_TOTAL|")) {
+        const total = Number(trimmed.slice("CPU_TOTAL|".length))
+        if (Number.isFinite(total) && total >= 0)
+          totalCpuTicks = total
+        continue
+      }
+      if (trimmed.startsWith("PROCESS|")) {
+        const fields = trimmed.split("|")
+        if (fields.length < 9)
+          continue
+        const pid = Number(fields[1])
+        const processUid = Number(fields[3])
+        if (!Number.isInteger(pid) || pid <= 0
+            || !Number.isInteger(processUid) || processUid < 0)
+          continue
+        const name = fields[7] || "?"
+        const command = fields.slice(8).join("|") || name
+        const state = fields[6] || "?"
+        processes.push({
+          pid: pid,
+          ppid: Number(fields[2]) || 0,
+          uid: processUid,
+          cpu: null,
+          memoryPercent: Number(fields[4]) || 0,
+          memoryKB: Number(fields[5]) || 0,
+          state: state,
+          name: name,
+          command: command,
+          fullCommand: command,
+          gpuUsage: null,
+          gpuDetails: "",
+          gpuPciAddresses: [],
+          isUser: processUid === root.currentUid,
+          isPaused: state.includes("T")
+        })
+        continue
+      }
+      if (trimmed.startsWith("TICKS|")) {
+        const fields = trimmed.split("|")
+        const pid = Number(fields[1])
+        const startTicks = Number(fields[2])
+        const cpuTicks = Number(fields[3])
+        if (Number.isInteger(pid) && pid > 0
+            && Number.isFinite(startTicks) && Number.isFinite(cpuTicks))
+          processTicks[pid] = { startTicks: startTicks, cpuTicks: cpuTicks }
+        continue
+      }
+
+      const match = /^(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/.exec(trimmed)
       if (!match)
         continue
-      const args = String(match[9] || "").trim()
+      const args = String(match[8] || "").trim()
       processes.push({
         pid: Number(match[1]),
         ppid: Number(match[2]),
         uid: Number(match[3]),
-        cpu: Number(match[4]) || 0,
-        memoryPercent: Number(match[5]) || 0,
-        memoryKB: Number(match[6]) || 0,
-        state: match[7],
-        name: match[8],
-        command: args || match[8],
-        fullCommand: args || match[8],
+        cpu: null,
+        memoryPercent: Number(match[4]) || 0,
+        memoryKB: Number(match[5]) || 0,
+        state: match[6],
+        name: match[7],
+        command: args || match[7],
+        fullCommand: args || match[7],
         gpuUsage: null,
         gpuDetails: "",
         gpuPciAddresses: [],
         isUser: Number(match[3]) === root.currentUid,
-        isPaused: match[7].includes("T")
+        isPaused: match[6].includes("T")
       })
+    }
+
+    const previousSample = root._prevProcessCpuSample
+    if (totalCpuTicks >= 0 && previousSample
+        && totalCpuTicks > previousSample.totalCpuTicks) {
+      const elapsedCpuTicks = totalCpuTicks - previousSample.totalCpuTicks
+      for (const process of processes) {
+        const current = processTicks[process.pid]
+        const previous = previousSample.processes[process.pid]
+        if (!current || !previous || current.startTicks !== previous.startTicks
+            || current.cpuTicks < previous.cpuTicks)
+          continue
+        process.cpu = Math.min(100, Math.max(0,
+          (current.cpuTicks - previous.cpuTicks) / elapsedCpuTicks * 100))
+      }
+    }
+
+    if (totalCpuTicks >= 0) {
+      root._prevProcessCpuSample = {
+        totalCpuTicks: totalCpuTicks,
+        processes: processTicks
+      }
     }
     processes.sort((a, b) => a.pid - b.pid)
     root.processes = processes
@@ -522,30 +602,67 @@ Singleton {
   // Read processor counters and memory details from kernel-provided procfs.
   property Process statsProc: Process {
     id: statsProc
-    command: [
-      "bash", "-c",
-      "if [ -x \"$1\" ]; then " +
-        "if output=$(\"$1\"); then printf '%s\\n' \"$output\"; exit 0; fi; " +
-      "fi; " +
-      ". \"$2\"",
-      "myquickshell-stats", root.systemStatsCPath, root.systemStatsLegacyPath
-    ]
+    command: [root.systemStatsCPath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleStats(text)
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        console.warn("SystemStatsService: native processor and memory probe failed "
+          + "(exit code " + exitCode + "); using the shell fallback")
+        statsFallback.running = true
+      }
+    }
+  }
+
+  property Process statsFallback: Process {
+    id: statsFallback
+    command: ["bash", root.systemStatsLegacyPath]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.handleStats(text)
     }
     onExited: function(exitCode) {
       if (exitCode !== 0)
-        console.warn("SystemStatsService: processor and memory probe failed with exit code", exitCode)
+        console.warn("SystemStatsService: processor and memory fallback failed "
+          + "(exit code " + exitCode + ")")
     }
   }
 
   property Process processProbe: Process {
     id: processProbe
+    command: [root.systemStatsCPath, "--processes"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleProcesses(text)
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        console.warn("SystemStatsService: native process probe failed (exit code "
+          + exitCode + "); using the shell fallback")
+        processFallback.running = true
+      }
+    }
+  }
+
+  property Process processFallback: Process {
+    id: processFallback
     command: [
       "bash", "-c",
       "printf 'SELF %s\\n' \"$(id -u)\"; " +
-        "ps -eo pid=,ppid=,uid=,pcpu=,pmem=,rss=,stat=,comm=,args= --no-headers"
+        "ps -eo pid=,ppid=,uid=,pmem=,rss=,stat=,comm=,args= --no-headers; " +
+        "awk '/^cpu / { total=0; for (i=2; i<=9; i++) total += $i; " +
+          "printf \"CPU_TOTAL|%.0f\\n\", total; exit }' /proc/stat; " +
+        "for stat_file in /proc/[0-9]*/stat; do " +
+          "pid=${stat_file#/proc/}; pid=${pid%/stat}; " +
+          "IFS= read -r stat_line < \"$stat_file\" || continue; " +
+          "stat_fields=${stat_line##*) }; set -- $stat_fields; " +
+          "[ \"$#\" -ge 20 ] || continue; " +
+          "case \"${12}:${13}:${20}\" in *[!0-9:]*|::*|*::*|*::) continue;; esac; " +
+          "ticks=$((${12} + ${13})); " +
+          "printf 'TICKS|%s|%s|%s\\n' \"$pid\" \"${20}\" \"$ticks\"; " +
+        "done"
     ]
     stdout: StdioCollector {
       waitForEnd: true
@@ -554,7 +671,8 @@ Singleton {
     onExited: function(exitCode) {
       if (exitCode !== 0) {
         root.processListError = "Unable to read process list (exit code " + exitCode + ")"
-        console.warn("SystemStatsService: process list probe failed with exit code", exitCode)
+        console.warn("SystemStatsService: process fallback failed (exit code "
+          + exitCode + ")")
       }
     }
   }
@@ -602,7 +720,7 @@ Singleton {
         const total = counters.slice(0, 8).reduce((sum, value) => sum + value, 0)
         const idle = (counters[3] || 0) + (counters[4] || 0)
         const previous = root._prevCpuCounters[name]
-        let usage = root.cpuUsage
+        let usage = 0
         if (previous && total > previous.total) {
           const deltaTotal = total - previous.total
           const deltaIdle = idle - previous.idle

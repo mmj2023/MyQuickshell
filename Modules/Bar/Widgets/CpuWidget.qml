@@ -1327,9 +1327,13 @@ BasePill {
               font.pixelSize: 9
               font.weight: Font.DemiBold
               elide: Text.ElideRight
+
+              ToolTip.visible: modelData.field === "cpu" && processHeaderMouse.containsMouse
+              ToolTip.text: qsTr("Live CPU share sampled between updates, normalized to 0–100% of total system capacity.")
             }
 
             MouseArea {
+              id: processHeaderMouse
               anchors.fill: parent
               enabled: modelData.field.length > 0
               cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -1394,7 +1398,7 @@ BasePill {
               width: 42
               height: parent.height
               verticalAlignment: Text.AlignVCenter
-              text: modelData.cpu.toFixed(1) + "%"
+              text: modelData.cpu === null ? "—" : modelData.cpu.toFixed(1) + "%"
               color: modelData.cpu >= 80 ? Theme.warning : Theme.widgetTextColor
               font.family: Theme.monoFontFamily
               font.pixelSize: 10
@@ -2045,7 +2049,7 @@ BasePill {
 
                   Text {
                     width: parent.width
-                    text: qsTr("Processor utilization")
+                    text: qsTr("System-wide average · 0–100%")
                     color: Theme.widgetInactiveIconColor
                     font.pixelSize: 12
                     elide: Text.ElideRight
@@ -2268,7 +2272,7 @@ BasePill {
                   }
 
                   Text {
-                    text: qsTr("Memory in use")
+                    text: qsTr("Used = total − available")
                     color: Theme.widgetInactiveIconColor
                     font.pixelSize: 12
                   }
