@@ -25,6 +25,10 @@ research, but use safe, documented read-only queries when runtime evidence is
 needed. Ask before higher-risk or uncertain actions unless the current prompt
 explicitly requests that specific read-only probe.
 
+Every keybinding the shell attempts to install or manage must have an entry in
+Settings > Diagnostics showing its configured shortcut and current status.
+Add or update the diagnostics entry in the same change as the binding.
+
 All AI coding agents working in this repository must follow these shared UI
 theming and spacing rules, in addition to any tool-specific instructions.
 
@@ -83,6 +87,10 @@ default control style does not match the shell theme. For every such control:
 - Whenever you add or change a runtime/build dependency, document whether it is
   required or optional, what feature uses it, and its fallback behavior in
   `README.md`. Keep this rule for all AI agents and contributors.
+- For OCR features, preserve the user's selected input bounds through capture
+  and processing. Verify which image region reaches OCR and assess recognition
+  quality on representative images; successful execution or non-empty output
+  alone is not sufficient validation.
 - Keep UI widgets declarative and put compositor/system integration in
   `Services/`.
 

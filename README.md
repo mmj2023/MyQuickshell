@@ -102,7 +102,16 @@ relative (`:set nu relativenumber`).
 - **Build and validation tools:** A C compiler (`cc`) is required to bootstrap
   `nob` and build the primary CPU/memory and GPU helpers. `qmllint` is required
   for `./nob lint`. GHC is optional for normal builds; without it, the Haskell
-  GPU fallback is not built.
+  GPU fallback is not built. Qt 6 Quick/QML development files, Qt 6 `moc`, and
+  `pkg-config` are optional and build the native input helper used for
+  live-overlay pointer passthrough; without them, screenshots and live drawing
+  work, but clicks cannot pass through the overlay. The helper also uses Qt 6
+  Wayland client development files and `wayland-client` headers for the
+  compositor-confirmed frame barrier used by live annotation zoom snapshots.
+  If a compositor surface callback cannot be requested at runtime, zoom falls
+  back to a Qt rendered-frame barrier. Without the optional native helper build
+  dependencies, the rest of the shell still works, but live annotation zoom
+  reports that clean capture is unavailable.
 - **Hyprland integration:** `hyprctl` is used for workspace state and related
   compositor actions; those widgets are unavailable outside Hyprland. The
   Alt+Tab switcher uses Hyprland's dynamic Lua binding API and Quickshell's
@@ -136,6 +145,10 @@ relative (`:set nu relativenumber`).
   copies them; this color readout requires optional ImageMagick `magick` and
   `od` from coreutils. Without either, zoom remains available but color sampling
   does not.
+  The editor's Copy text action runs optional Tesseract OCR on the selected
+  region (or full display) and copies recognized text to the clipboard. It uses
+  the optional `tesseract` command and `wl-copy`; without Tesseract, image capture
+  and image-copy actions remain available, but text extraction does not.
   Escape cancels. The editor toolbar's Copy button and Ctrl+C copy the captured
   region, or the full display if no region was selected; Ctrl+S saves it, and
   Ctrl+Shift+S does both. Copying requires the optional `wl-copy` command from
@@ -145,6 +158,14 @@ relative (`:set nu relativenumber`).
   conflicts, using `find` for the config scan; if the check cannot complete,
   the new shortcut is not installed. The selector requires a compositor and
   Quickshell build that support monitor screencopy and `wlr-layer-shell`.
+  The live annotation overlay uses the same drawing tools and is toggled by
+  `Super+X` by default; its Capture button opens the screenshot selector and
+  carries the ink into the editor. Pointer passthrough defaults to
+  `Super+Shift+X`, can also be toggled from the overlay, and shows a separate
+  Resume button while active. Both shortcuts are conflict-checked and
+  configurable from the screenshot settings. If the optional native input
+  helper is unavailable, passthrough stays disabled while live annotation
+  remains usable.
 - **Bar backdrop blur (optional):** The bar's Blur option marks the bar surface
   as a blur region through Quickshell's Wayland background-effect support. The
   compositor must support `ext-background-effect-v1`; when supported, the
