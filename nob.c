@@ -1,12 +1,15 @@
+#define _POSIX_C_SOURCE 200809L
 #define NOB_IMPLEMENTATION
 #include "nob.h"
 
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define GPU_BUILD_DIR "tools/gpu-probe/build"
@@ -292,49 +295,179 @@ static bool run_shell(bool detached) {
   return nob_cmd_run(&command);
 }
 
+static bool append_unique_pid(long **pids, size_t *count, size_t *capacity,
+                              long pid) {
+  for (size_t i = 0; i < *count; i++) {
+    if ((*pids)[i] == pid)
+      return true;
+  }
+  if (*count == *capacity) {
+    size_t next_capacity = *capacity == 0 ? 4 : *capacity * 2;
+    long *next = realloc(*pids, next_capacity * sizeof(**pids));
+    if (next == NULL) {
+      nob_log(NOB_ERROR, "out of memory while reading Quickshell instances");
+      return false;
+    }
+    *pids = next;
+    *capacity = next_capacity;
+  }
+  (*pids)[(*count)++] = pid;
+  return true;
+}
+
+static bool read_instance_pids(FILE *file, long **pids, size_t *count) {
+  size_t capacity = 0;
+  char line[4096];
+  while (fgets(line, sizeof(line), file) != NULL) {
+    for (char *field = line;
+         (field = strstr(field, "\"pid\"")) != NULL;
+         field += 5) {
+      char *colon = strchr(field + 5, ':');
+      if (colon == NULL)
+        continue;
+      char *value = colon + 1;
+      while (*value == ' ' || *value == '\t')
+        value++;
+      if (*value == '"')
+        value++;
+      if (*value < '0' || *value > '9')
+        continue;
+
+      errno = 0;
+      char *end = NULL;
+      long pid = strtol(value, &end, 10);
+      if (errno == ERANGE || end == value || pid <= 0)
+        continue;
+      if (!append_unique_pid(pids, count, &capacity, pid))
+        return false;
+    }
+  }
+  return !ferror(file);
+}
+
+static bool wait_for_process_exit(long pid) {
+  const struct timespec delay = {.tv_sec = 0, .tv_nsec = 50000000};
+  for (int attempt = 0; attempt < 100; attempt++) {
+    if (kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+      return true;
+    nanosleep(&delay, NULL);
+  }
+  return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+}
+
 static bool stop_shell(void) {
   if (!ensure_directories("build"))
     return false;
-  const char *instances_path = "build/quickshell-instances.json";
+  char instances_path[] = "build/quickshell-instances-XXXXXX";
+  int instances_fd = mkstemp(instances_path);
+  if (instances_fd < 0) {
+    nob_log(NOB_ERROR, "could not create temporary instance list: %s",
+        strerror(errno));
+    return false;
+  }
+  close(instances_fd);
+
   Nob_Cmd list = {0};
   nob_cmd_append(&list, "qs", "list", "--json", "--path", ".");
-  if (!nob_cmd_run(&list, .stdout_path = instances_path))
+  if (!nob_cmd_run(&list, .stdout_path = instances_path)) {
+    unlink(instances_path);
     return false;
+  }
 
   FILE *file = fopen(instances_path, "r");
+  int open_error = errno;
+  unlink(instances_path);
   if (file == NULL) {
-    nob_log(NOB_ERROR, "could not read %s: %s", instances_path, strerror(errno));
+    nob_log(NOB_ERROR, "could not read %s: %s", instances_path,
+        strerror(open_error));
     return false;
   }
-  char line[512];
-  bool ok = true;
-  size_t stopped = 0;
-  while (fgets(line, sizeof(line), file) != NULL) {
-    for (char *pid_field = line;
-         (pid_field = strstr(pid_field, "\"pid\"")) != NULL;
-         pid_field += 5) {
-      char *colon = strchr(pid_field, ':');
-      if (colon == NULL)
-        continue;
-      char *end = NULL;
-      long pid = strtol(colon + 1, &end, 10);
-      if (end == colon + 1 || pid <= 0)
-        continue;
-      Nob_Cmd kill = {0};
-      nob_cmd_append(&kill, "qs", "kill", nob_temp_sprintf("%ld", pid));
-      if (!nob_cmd_run(&kill)) {
-        ok = false;
-        break;
-      }
-      stopped++;
-    }
-    if (!ok)
-      break;
-  }
+  long *pids = NULL;
+  size_t count = 0;
+  bool ok = read_instance_pids(file, &pids, &count);
   fclose(file);
-  if (ok && stopped == 0)
+  if (!ok) {
+    free(pids);
+    nob_log(NOB_ERROR, "could not parse Quickshell instance list");
+    return false;
+  }
+  if (count == 0) {
     nob_log(NOB_INFO, "no MyQuickshell instance is running");
+    free(pids);
+    return true;
+  }
+
+  for (size_t i = 0; i < count; i++) {
+    Nob_Cmd kill_command = {0};
+    nob_cmd_append(&kill_command, "qs", "kill", "--pid",
+        nob_temp_sprintf("%ld", pids[i]));
+    if (!nob_cmd_run(&kill_command)) {
+      nob_log(NOB_ERROR, "failed to stop MyQuickshell instance (PID %ld)",
+          pids[i]);
+      ok = false;
+      continue;
+    }
+    if (!wait_for_process_exit(pids[i])) {
+      nob_log(NOB_ERROR, "MyQuickshell instance (PID %ld) did not exit", pids[i]);
+      ok = false;
+      continue;
+    }
+    nob_log(NOB_INFO, "stopped MyQuickshell instance (PID %ld)", pids[i]);
+  }
+  free(pids);
   return ok;
+}
+
+static bool log_shell(int argc, char **argv) {
+  Nob_Cmd command = {0};
+  nob_cmd_append(&command, "qs", "log");
+  bool has_path = false;
+  bool has_id = false;
+  bool has_follow = false;
+  bool show_help = false;
+  const char *instance_id = NULL;
+
+  for (int i = 2; i < argc; i++) {
+    const char *argument = argv[i];
+    nob_cmd_append(&command, argument);
+    if (strcmp(argument, "-p") == 0 || strcmp(argument, "--path") == 0) {
+      has_path = true;
+      if (i + 1 < argc)
+        nob_cmd_append(&command, argv[++i]);
+    } else if (strcmp(argument, "-i") == 0
+        || strcmp(argument, "--id") == 0) {
+      has_id = true;
+      if (i + 1 < argc) {
+        instance_id = argv[++i];
+        nob_cmd_append(&command, instance_id);
+      }
+    } else if (strcmp(argument, "-f") == 0
+        || strcmp(argument, "--follow") == 0) {
+      has_follow = true;
+    } else if (strcmp(argument, "--help") == 0
+        || strcmp(argument, "-h") == 0) {
+      show_help = true;
+    }
+  }
+
+  if (!has_path)
+    nob_cmd_append(&command, "--path", ".");
+  if (!has_follow && !show_help)
+    nob_cmd_append(&command, "--follow");
+
+  if (!show_help && !has_id) {
+    nob_log(NOB_INFO,
+        "MyQuickshell instance IDs (select one with ./nob log -i <id>):");
+    Nob_Cmd list = {0};
+    nob_cmd_append(&list, "qs", "list", "--json", "--path", ".");
+    if (!nob_cmd_run(&list))
+      return false;
+  } else if (instance_id != NULL) {
+    nob_log(NOB_INFO, "following Quickshell logs for instance ID %s",
+        instance_id);
+  }
+
+  return nob_cmd_run(&command);
 }
 
 static bool collect_qml(Nob_Walk_Entry entry) {
@@ -380,7 +513,7 @@ static bool run_system_stats_benchmark(void) {
 }
 
 static void print_usage(const char *program) {
-  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark]", program);
+  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|log [qs log options]|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark]", program);
 }
 
 int main(int argc, char **argv) {
@@ -395,6 +528,8 @@ int main(int argc, char **argv) {
     return run_shell(true) ? 0 : 1;
   if (strcmp(target, "stop") == 0)
     return stop_shell() ? 0 : 1;
+  if (strcmp(target, "log") == 0)
+    return log_shell(argc, argv) ? 0 : 1;
   if (strcmp(target, "lint") == 0)
     return lint_qml() ? 0 : 1;
   if (strcmp(target, "install-desktop") == 0)
