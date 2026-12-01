@@ -381,6 +381,8 @@ Copyright (C) 2026 mmj2023
 cc -o nob nob.c # bootstrap the C build driver once
 ./nob run       # foreground
 ./nob run-detach # background (daemonized)
+./nob stop      # stop instances launched from this project
+./nob log       # follow project logs and print instance IDs
 ```
 
 The `nob run` commands build the native CPU/memory and GPU helpers and register
@@ -388,6 +390,8 @@ the shell's desktop entry under `$XDG_DATA_HOME/applications` (or
 `~/.local/share/applications`) so desktop portals can resolve its application
 ID. Run `./nob install-desktop` separately if you launch the shell directly.
 The Makefile remains available as a legacy interface and requires `make`.
+Use `./nob log -i <instance-id>` to follow a specific Quickshell instance;
+unique ID substrings are accepted. Additional `qs log` options are passed through.
 
 Launching the shell directly also prompts to build missing native helpers.
 Choose **Not now** to continue with the shell/awk fallbacks; the prompt will
