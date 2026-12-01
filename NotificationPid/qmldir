@@ -1,0 +1,2 @@
+module NotificationPid
+plugin myquickshell_notification_pid build

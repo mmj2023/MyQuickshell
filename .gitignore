@@ -7,4 +7,5 @@ file:*
 /tools/gpu-probe/build/
 /tools/system-stats/build/
 /NativeInput/build/
+/NotificationPid/build/
 /build/

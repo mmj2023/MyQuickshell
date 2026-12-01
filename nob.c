@@ -16,6 +16,8 @@
 #define SYSTEM_STATS_BINARY SYSTEM_STATS_BUILD_DIR "/system-stats-c"
 #define NATIVE_INPUT_BUILD_DIR "NativeInput/build"
 #define NATIVE_INPUT_PLUGIN NATIVE_INPUT_BUILD_DIR "/libmyquickshell_native_input.so"
+#define NOTIFICATION_PID_BUILD_DIR "NotificationPid/build"
+#define NOTIFICATION_PID_PLUGIN NOTIFICATION_PID_BUILD_DIR "/libmyquickshell_notification_pid.so"
 
 static bool ensure_directories(const char *path) {
   char *copy = strdup(path);
@@ -165,6 +167,51 @@ static bool build_native_input_plugin(void) {
   return nob_cmd_run(&command);
 }
 
+static bool build_notification_pid_plugin(void) {
+  if (!command_in_path("pkg-config")) {
+    nob_log(NOB_INFO,
+        "pkg-config unavailable; skipping optional notification sender-PID plugin");
+    return true;
+  }
+
+  const char *output = NOTIFICATION_PID_PLUGIN;
+  const char *inputs[] = {
+      "tools/notification-server/notification_server.cpp",
+      "tools/notification-server/notification_server.hpp",
+      "NotificationPid/qmldir",
+      "nob.c",
+      "nob.h"
+  };
+  int rebuild = nob_needs_rebuild(output, inputs, sizeof(inputs) / sizeof(inputs[0]));
+  if (rebuild < 0)
+    return false;
+  if (rebuild == 0)
+    return true;
+  if (!ensure_directories(NOTIFICATION_PID_BUILD_DIR))
+    return false;
+
+  const char *script =
+      "set -eu; "
+      "if ! pkg-config --exists Qt6Qml Qt6Gui Qt6DBus; then "
+      "echo 'Qt6 QML/DBus development files unavailable; skipping optional notification sender-PID plugin' >&2; "
+      "exit 0; fi; "
+      "moc=\"$(pkg-config --variable=libdir Qt6Core)/qt6/moc\"; "
+      "if [ ! -x \"$moc\" ]; then "
+      "echo 'Qt6 moc unavailable; skipping optional notification sender-PID plugin' >&2; "
+      "exit 0; fi; "
+      "\"$moc\" tools/notification-server/notification_server.hpp "
+      "-o " NOTIFICATION_PID_BUILD_DIR "/notification_server.moc.cpp; "
+      "c++ -std=c++17 -O2 -fPIC -shared -Wall -Wextra -Werror "
+      "$(pkg-config --cflags Qt6Qml Qt6Gui Qt6DBus) "
+      "tools/notification-server/notification_server.cpp "
+      NOTIFICATION_PID_BUILD_DIR "/notification_server.moc.cpp "
+      "-o " NOTIFICATION_PID_PLUGIN " "
+      "$(pkg-config --libs Qt6Qml Qt6Gui Qt6DBus)";
+  Nob_Cmd command = {0};
+  nob_cmd_append(&command, "sh", "-c", script);
+  return nob_cmd_run(&command);
+}
+
 static bool build_haskell_collector(void) {
   if (!command_in_path("ghc")) {
     nob_log(NOB_INFO, "GHC unavailable; skipping optional Haskell fallback");
@@ -194,6 +241,7 @@ static bool build_helpers(void) {
       && ensure_directories(SYSTEM_STATS_BUILD_DIR)
       && build_system_stats_collector()
       && build_native_input_plugin()
+      && build_notification_pid_plugin()
       && build_haskell_collector();
 }
 
@@ -307,7 +355,7 @@ static bool collect_qml(Nob_Walk_Entry entry) {
 }
 
 static bool lint_qml(void) {
-  if (!build_native_input_plugin())
+  if (!build_native_input_plugin() || !build_notification_pid_plugin())
     return false;
   Nob_File_Paths files = {0};
   if (!nob_walk_dir(".", collect_qml, .data = &files))
