@@ -120,6 +120,32 @@ relative (`:set nu relativenumber`).
   XDG config directory with `find`. If `find` or the config is unavailable, or
   a conflict cannot be verified, the new shortcut is not installed; previously
   saved shortcuts are restored directly on startup.
+- **Notification focus fallback (optional):** `tmux` enables the notification
+  center's configurable fallback for notifications that do not identify an
+  open window. The optional C++ notification-server plugin in
+  `tools/notification-server/` resolves the sender PID from the standard
+  freedesktop notification request and exposes it to QML. `./nob` builds and
+  loads the plugin when Qt 6 QML, GUI, and D-Bus development files are
+  installed; if the plugin cannot load or claim the notification service,
+  MyQuickshell falls back to Quickshell's native `NotificationServer`. Without
+  the plugin, focus uses the active attached tmux pane captured when the
+  notification arrived.
+  When sender ancestry cannot be matched to a pane, the same conservative
+  fallback is used. Without `tmux`, process ancestry (`ps`), or an attached
+  client that maps to a Hyprland window, the fallback does not guess. Direct
+  notification-to-window matching remains available. The shell's own `qs ipc`
+  control remains Unix-socket based.
+  `qs ipc call notification-focus focusLatest` requests the same focus
+  resolution for the most recently received notification.
+- **Hardware media and brightness keys:** On Hyprland, MyQuickshell installs
+  configurable volume, output/microphone mute, monitor and keyboard backlight,
+  and MPRIS playback shortcuts. PipeWire and MPRIS actions use Quickshell's
+  native services. `brightnessctl` is optional and is used by the brightness
+  controls when available; without a controllable backlight device, the other
+  media controls continue to work and brightness actions report that they are
+  unavailable. Shortcuts are configurable and conflict-checked in
+  Settings > Diagnostics. The corresponding DMS hardware-key binds in the
+  Hyprland Lua config should remain commented to avoid duplicate actions.
 - **Screenshot tool:** On Hyprland, `Super+Shift+S` opens a layer-shell
   selector using Quickshell's Wayland screencopy support. The bar's Screenshot
   button starts capture on left click and opens its settings on right click.

@@ -15,6 +15,15 @@ evaluation, and tests that affect windows or focus. If the current prompt
 explicitly requests a particular live query or probe, that authorizes the
 scoped read-only operation; do not ask again or extend it to unrelated probes.
 
+Transient OSDs and notification toasts must use independent, content-sized
+`PanelWindow` surfaces, not popups anchored to the bar. OSDs and critical
+notification toasts that must remain visible over fullscreen windows use
+`WlrLayer.Overlay`; low- and normal-urgency toasts may use `WlrLayer.Top` and
+should be hidden during fullscreen, with their expiry paused until visible
+again. Set `ExclusionMode.Ignore` and `WlrKeyboardFocus.None` so these
+surfaces do not reserve workspace space or take keyboard focus. Do not change
+the bar's fullscreen visibility or layer rules to solve OSD layering.
+
 Hyprland on this host uses Lua-based configuration and control APIs. Do not
 apply old dispatcher/config syntax from older versions; find the current
 version's Lua API and signatures from offline documentation/source because
