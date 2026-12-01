@@ -92,7 +92,7 @@ relative (`:set nu relativenumber`).
   shell/awk collector. The DRM fdinfo scanner prefers its compiled C helper;
   if unavailable or failing, it falls back to shell/awk, then the optional
   compiled Haskell implementation. Build the C helpers with a C compiler and
-  `./nob build`; GHC is optional and only needed to build the final GPU fallback.
+  `./myqs_nob build`; GHC is optional and only needed to build the final GPU fallback.
   The shell/awk fallbacks require `awk`, and the GPU fallback also requires
   `find`. `nvidia-smi` is optional and supplies additional NVIDIA telemetry;
   without it, DRM/sysfs metrics remain available where exposed by the driver.
@@ -100,8 +100,8 @@ relative (`:set nu relativenumber`).
   keeps the shell/awk fallbacks active for that session. GPU metrics remain
   limited to data exposed by each driver.
 - **Build and validation tools:** A C compiler (`cc`) is required to bootstrap
-  `nob` and build the primary CPU/memory and GPU helpers. `qmllint` is required
-  for `./nob lint`. GHC is optional for normal builds; without it, the Haskell
+  `myqs_nob` and build the primary CPU/memory and GPU helpers. `qmllint` is required
+  for `./myqs_nob lint`. GHC is optional for normal builds; without it, the Haskell
   GPU fallback is not built. Qt 6 Quick/QML development files, Qt 6 `moc`, and
   `pkg-config` are optional and build the native input helper used for
   live-overlay pointer passthrough; without them, screenshots and live drawing
@@ -124,7 +124,7 @@ relative (`:set nu relativenumber`).
   center's configurable fallback for notifications that do not identify an
   open window. The optional C++ notification-server plugin in
   `tools/notification-server/` resolves the sender PID from the standard
-  freedesktop notification request and exposes it to QML. `./nob` builds and
+  freedesktop notification request and exposes it to QML. `./myqs_nob` builds and
   loads the plugin when Qt 6 QML, GUI, and D-Bus development files are
   installed; if the plugin cannot load or claim the notification service,
   MyQuickshell falls back to Quickshell's native `NotificationServer`. Without
@@ -378,19 +378,19 @@ Copyright (C) 2026 mmj2023
 ## Running
 
 ```sh
-cc -o nob nob.c # bootstrap the C build driver once
-./nob run       # foreground
-./nob run-detach # background (daemonized)
-./nob stop      # stop instances launched from this project
-./nob log       # follow project logs and print instance IDs
+cc -o myqs_nob nob.c # bootstrap the C build driver once
+./myqs_nob run       # foreground
+./myqs_nob run-detach # background (daemonized)
+./myqs_nob stop      # stop instances launched from this project
+./myqs_nob log       # follow project logs and print instance IDs
 ```
 
-The `nob run` commands build the native CPU/memory and GPU helpers and register
+The `myqs_nob run` commands build the native CPU/memory and GPU helpers and register
 the shell's desktop entry under `$XDG_DATA_HOME/applications` (or
 `~/.local/share/applications`) so desktop portals can resolve its application
-ID. Run `./nob install-desktop` separately if you launch the shell directly.
+ID. Run `./myqs_nob install-desktop` separately if you launch the shell directly.
 The Makefile remains available as a legacy interface and requires `make`.
-Use `./nob log -i <instance-id>` to follow a specific Quickshell instance;
+Use `./myqs_nob log -i <instance-id>` to follow a specific Quickshell instance;
 unique ID substrings are accepted. Additional `qs log` options are passed through.
 
 Launching the shell directly also prompts to build missing native helpers.
@@ -406,13 +406,13 @@ quickshell -p . -d         # daemonized
 
 ## GPU collector comparison (developer-only)
 
-`./nob gpu-probe-benchmark` builds temporary C and Haskell versions of the DRM
+`./myqs_nob gpu-probe-benchmark` builds temporary C and Haskell versions of the DRM
 fdinfo scanner and compares them with the shell/awk fallback. It checks fixture
 parity, then reports live scan timing; it requires Python 3, a C compiler, GHC,
 Bash, `find`, and `awk`. These tools are needed only to run the comparison;
 GHC is optional for normal operation.
 
-`./nob system-stats-benchmark` compares the C CPU/memory collector with its
+`./myqs_nob system-stats-benchmark` compares the C CPU/memory collector with its
 shell/awk fallback, verifies exact output parity on a fixture, and reports live
 scan timings. It requires Python 3, a C compiler, Bash, and `awk`.
 
