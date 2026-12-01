@@ -182,6 +182,7 @@ Singleton {
   property bool shortcutCheckPending: false
   property bool shortcutApplyPending: false
   property bool compositorShortcutConflict: false
+  property bool requestedShortcutAlreadyBound: false
   property string shortcutStatus: qsTr("Checking Hyprland shortcut…")
   property bool shortcutStatusIsError: false
 
@@ -2391,6 +2392,7 @@ Singleton {
       return false
     root.shortcutCheckPending = true
     root.compositorShortcutConflict = false
+    root.requestedShortcutAlreadyBound = false
     root.setRequestedShortcutStatus(
       qsTr("Checking Hyprland shortcuts…"), false
     )
@@ -2400,9 +2402,17 @@ Singleton {
 
   function restoreAuxiliaryShortcuts(force) {
     if (force) {
-      if (root.activeLiveAnnotationShortcut)
+      const liveShortcut = WallpaperService.canonicalShortcut(
+        SettingsData.liveAnnotationShortcut || "SUPER + X"
+      )
+      const passthroughShortcut = WallpaperService.canonicalShortcut(
+        SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
+      )
+      if (root.activeLiveAnnotationShortcut
+          && root.activeLiveAnnotationShortcut !== liveShortcut)
         root.unbindAuxiliaryShortcut(root.activeLiveAnnotationShortcut)
-      if (root.boundPassthroughShortcut)
+      if (root.boundPassthroughShortcut
+          && root.boundPassthroughShortcut !== passthroughShortcut)
         root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
       root.activeLiveAnnotationShortcut = ""
       root.activePassthroughShortcut = ""
@@ -2540,6 +2550,42 @@ Singleton {
       root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + ")")
   }
 
+  function inspectAuxiliaryBindings(output, shortcut, action) {
+    let bindings
+    try {
+      bindings = JSON.parse(output)
+    } catch (error) {
+      return { valid: false, conflict: false, alreadyBound: false }
+    }
+    if (!Array.isArray(bindings))
+      return { valid: false, conflict: false, alreadyBound: false }
+
+    const parts = shortcut.split(" + ")
+    const key = parts.pop()
+    const masks = { SHIFT: 1, CTRL: 4, ALT: 8, SUPER: 64 }
+    let mask = 0
+    for (const modifier of parts)
+      mask |= masks[modifier]
+
+    const ownedDescription = action === "liveAnnotation"
+      ? "MyQuickshell live annotation"
+      : "MyQuickshell pointer passthrough"
+    let alreadyBound = false
+    for (const binding of bindings) {
+      if (!binding || typeof binding.key !== "string"
+          || typeof binding.modmask !== "number"
+          || !Number.isInteger(binding.modmask))
+        return { valid: false, conflict: false, alreadyBound: false }
+      if (binding.key.toUpperCase() !== key || binding.modmask !== mask)
+        continue
+      if (binding.description === ownedDescription)
+        alreadyBound = true
+      else
+        return { valid: true, conflict: true, alreadyBound: false }
+    }
+    return { valid: true, conflict: false, alreadyBound: alreadyBound }
+  }
+
   function syncPassthroughShortcutBinding() {
     const shouldBind = root.liveAnnotationActive
       && root.activePassthroughShortcut !== ""
@@ -2583,7 +2629,8 @@ Singleton {
       }
 
       if (action === "liveAnnotation") {
-        root.bindAuxiliaryShortcut(requested, action)
+        if (!root.requestedShortcutAlreadyBound)
+          root.bindAuxiliaryShortcut(requested, action)
         if (previous && previous !== requested)
           root.unbindAuxiliaryShortcut(previous)
         root.activeLiveAnnotationShortcut = requested
@@ -2592,7 +2639,11 @@ Singleton {
         root.liveAnnotationShortcutStatusIsError = false
       } else {
         root.activePassthroughShortcut = requested
-        root.syncPassthroughShortcutBinding()
+        if (root.liveAnnotationActive
+            && root.requestedShortcutAlreadyBound)
+          root.boundPassthroughShortcut = requested
+        else
+          root.syncPassthroughShortcutBinding()
         root.passthroughShortcutStatus =
           root.liveAnnotationActive
             ? qsTr("Applied: %1").arg(requested)
@@ -2822,8 +2873,10 @@ Singleton {
         return
       }
 
-      const result = WallpaperService.inspectBindings(
-        bindCheckOutput.text, root.requestedShortcut
+      const result = root.inspectAuxiliaryBindings(
+        bindCheckOutput.text,
+        root.requestedShortcut,
+        root.requestedShortcutAction
       )
       if (!result.valid || result.conflict) {
         root.shortcutCheckPending = false
@@ -2840,6 +2893,7 @@ Singleton {
           root.requestedShortcut)
         return
       }
+      root.requestedShortcutAlreadyBound = result.alreadyBound
       root.setRequestedShortcutStatus(
         qsTr("Checking Hyprland Lua config…"), false
       )
