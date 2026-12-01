@@ -25,6 +25,7 @@ Item {
   Component { id: playerComp; PlayerWidget {} }
   Component { id: clockComp; ClockWidget {} }
   Component { id: systemTrayComp; SystemTrayWidget {} }
+  Component { id: notificationComp; NotificationWidget {} }
   Component { id: cpuUsageComp; CpuWidget {} }
   Component { id: cpuTemperatureComp; TemperatureWidget {} }
   Component { id: memUsageComp; RamWidget {} }
@@ -44,6 +45,7 @@ Item {
     case "player": return playerComp
     case "clock": return clockComp
     case "systemTray": return systemTrayComp
+    case "notificationButton": return notificationComp
     case "cpuUsage": return cpuUsageComp
     case "cpuTemperature": return cpuTemperatureComp
     case "memUsage": return memUsageComp

@@ -408,6 +408,8 @@ BasePill {
   }
 
   function shortcutPendingValue(shortcutId) {
+    if (MediaControlsService.definition(shortcutId))
+      return MediaControlsService.shortcutPending(shortcutId)
     if (shortcutId === "wallpaper")
       return WallpaperService.pendingShortcut
     if (shortcutId === "screenshot")
@@ -420,6 +422,8 @@ BasePill {
   }
 
   function shortcutStatusValue(shortcutId) {
+    if (MediaControlsService.definition(shortcutId))
+      return MediaControlsService.shortcutStatus(shortcutId)
     if (shortcutId === "wallpaper")
       return WallpaperService.shortcutStatus
     if (shortcutId === "screenshot")
@@ -432,6 +436,8 @@ BasePill {
   }
 
   function shortcutStatusIsError(shortcutId) {
+    if (MediaControlsService.definition(shortcutId))
+      return MediaControlsService.shortcutStatusIsError(shortcutId)
     if (shortcutId === "wallpaper")
       return WallpaperService.shortcutStatusIsError
     if (shortcutId === "screenshot")
@@ -444,6 +450,9 @@ BasePill {
   }
 
   function shortcutCaptureActive(shortcutId) {
+    if (MediaControlsService.definition(shortcutId))
+      return MediaControlsService.shortcutCaptureActive
+        && MediaControlsService.shortcutCaptureAction === shortcutId
     if (shortcutId === "wallpaper")
       return WallpaperService.shortcutCaptureActive
     if (shortcutId === "screenshot")
@@ -458,6 +467,8 @@ BasePill {
   }
 
   function shortcutBusy(shortcutId) {
+    if (MediaControlsService.definition(shortcutId))
+      return MediaControlsService.shortcutBusy()
     if (shortcutId === "wallpaper")
       return WallpaperService.shortcutCheckPending
         || WallpaperService.shortcutApplyPending
@@ -472,7 +483,9 @@ BasePill {
 
   function beginShortcutCapture(shortcutId) {
     root.cancelShortcutCaptures()
-    if (shortcutId === "wallpaper")
+    if (MediaControlsService.definition(shortcutId))
+      MediaControlsService.beginShortcutCapture(shortcutId)
+    else if (shortcutId === "wallpaper")
       WallpaperService.beginShortcutCapture()
     else if (shortcutId === "screenshot")
       ScreenshotService.beginShortcutCapture()
@@ -486,7 +499,9 @@ BasePill {
   }
 
   function applyShortcut(shortcutId) {
-    if (shortcutId === "wallpaper")
+    if (MediaControlsService.definition(shortcutId))
+      MediaControlsService.applyShortcut(shortcutId)
+    else if (shortcutId === "wallpaper")
       WallpaperService.applyShortcut()
     else if (shortcutId === "screenshot")
       ScreenshotService.applyShortcut()
@@ -499,6 +514,8 @@ BasePill {
   }
 
   function cancelShortcutCaptures() {
+    if (MediaControlsService.shortcutCaptureActive)
+      MediaControlsService.cancelShortcutCapture()
     if (WallpaperService.shortcutCaptureActive)
       WallpaperService.cancelShortcutCapture()
     if (ScreenshotService.shortcutCaptureActive)
@@ -549,7 +566,10 @@ BasePill {
       focus: settingsPopup.visible
       Keys.priority: Keys.BeforeItem
       Keys.onPressed: function(event) {
-        if (WallpaperService.shortcutCaptureActive) {
+        if (MediaControlsService.shortcutCaptureActive) {
+          MediaControlsService.captureShortcut(event.key, event.modifiers)
+          event.accepted = true
+        } else if (WallpaperService.shortcutCaptureActive) {
           WallpaperService.captureShortcut(event.key, event.modifiers)
           event.accepted = true
         } else if (ScreenshotService.shortcutCaptureActive) {
@@ -2281,7 +2301,7 @@ BasePill {
                   label: qsTr("Pointer passthrough")
                 },
                 { id: "window-switcher", label: qsTr("Window switcher (Alt-Tab)") }
-              ]
+              ].concat(MediaControlsService.shortcutDefinitions)
 
               delegate: Column {
                 required property var modelData

@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import qs.Common
 import qs.Modules.Bar
+import qs.Modules.Bar.Widgets
 import qs.Services
 
 // The top bar. Instantiates one PanelWindow layer surface per screen via
@@ -26,9 +27,31 @@ Item {
     model: Quickshell.screens
 
     delegate: Component {
-      BarPanel {
+      Item {
+        id: screenSurfaces
         required property var modelData
-        screen: modelData
+
+        BarPanel {
+          id: barPanel
+          screen: screenSurfaces.modelData
+        }
+
+        MediaControlOSD {
+          parentScreen: screenSurfaces.modelData
+          barHeight: barPanel.implicitHeight
+        }
+
+        Loader {
+          id: notificationToastLoader
+          source: Qt.resolvedUrl("Widgets/NotificationToastOverlay.qml")
+          onLoaded: {
+            item.parentScreen = screenSurfaces.modelData
+            item.barHeight = barPanel.implicitHeight
+            item.isFullscreen = Qt.binding(function() {
+              return !barPanel.visible
+            })
+          }
+        }
       }
     }
   }

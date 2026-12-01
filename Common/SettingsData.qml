@@ -53,6 +53,9 @@ Singleton {
   property bool notesMarkdownPreview: false
   property bool notesOptionsExpanded: false
   property bool notesSearchVisible: false
+  property bool notificationSoundsEnabled: true
+  property bool notificationFocusTmuxFallback: true
+  property var notificationHistory: Util.cloneDef(Spec.SPEC["notificationHistory"].def)
   property var calendarEvents: []
   property int pomodoroWorkMinutes: 25
   property int pomodoroBreakMinutes: 5
@@ -95,6 +98,18 @@ Singleton {
   property bool screenshotMagnifierSquare: false
   property bool screenshotShowPointer: true
   property string windowSwitcherShortcut: "ALT + Tab"
+  property string mediaVolumeUpShortcut: "XF86AudioRaiseVolume"
+  property string mediaVolumeDownShortcut: "XF86AudioLowerVolume"
+  property string mediaVolumeMuteShortcut: "XF86AudioMute"
+  property string mediaMicMuteShortcut: "XF86AudioMicMute"
+  property string mediaBrightnessUpShortcut: "XF86MonBrightnessUp"
+  property string mediaBrightnessDownShortcut: "XF86MonBrightnessDown"
+  property string mediaKeyboardBrightnessUpShortcut: "XF86KbdBrightnessUp"
+  property string mediaKeyboardBrightnessDownShortcut: "XF86KbdBrightnessDown"
+  property string mediaPreviousShortcut: "XF86AudioPrev"
+  property string mediaPlayPauseShortcut: "XF86AudioPlay"
+  property string mediaPauseShortcut: "XF86AudioPause"
+  property string mediaNextShortcut: "XF86AudioNext"
   property int barSpacing: 0
   property int barInnerPadding: -2
   property int barPosition: 1

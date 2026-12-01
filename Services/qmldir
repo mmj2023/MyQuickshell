@@ -17,3 +17,7 @@ singleton BatteryPowerService 1.0 BatteryPowerService.qml
 singleton WallpaperService 1.0 WallpaperService.qml
 singleton ScreenshotService 1.0 ScreenshotService.qml
 singleton PrivacyService 1.0 PrivacyService.qml
+singleton NotificationService 1.0 NotificationService.qml
+singleton NotificationAudioService 1.0 NotificationAudioService.qml
+singleton NotificationFocusService 1.0 NotificationFocusService.qml
+singleton MediaControlsService 1.0 MediaControlsService.qml
