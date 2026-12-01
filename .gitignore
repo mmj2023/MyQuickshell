@@ -4,6 +4,8 @@ file:*
 *.txt
 /nob
 /nob.old
+/myqs_nob
+/myqs_nob.old
 /tools/gpu-probe/build/
 /tools/system-stats/build/
 /NativeInput/build/

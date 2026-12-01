@@ -513,12 +513,142 @@ static bool run_system_stats_benchmark(void) {
 }
 
 static void print_usage(const char *program) {
-  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|log [qs log options]|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark]", program);
+  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|log [qs log options]|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark|completions [bash|zsh|fish]|help]", program);
+}
+
+static void print_help(const char *program) {
+  printf("Usage: %s [command] [options]\n\n", program);
+  printf("Commands (default: build):\n");
+  printf("  build                   Build native helper binaries and QML plugins\n");
+  printf("  run                     Build helpers and run Quickshell in foreground\n");
+  printf("  run-detach              Build helpers and run Quickshell detached\n");
+  printf("  stop                    Stop running Quickshell instance\n");
+  printf("  log [options]           Show Quickshell logs (passes options to qs log)\n");
+  printf("  lint                    Run qmllint on all QML files\n");
+  printf("  install-desktop         Install desktop entry for MyQuickshell\n");
+  printf("  gpu-probe-benchmark     Run GPU probe benchmark\n");
+  printf("  system-stats-benchmark  Run system stats benchmark\n");
+  printf("  completions [shell]     Print shell completions (bash, zsh, fish; default: bash)\n");
+  printf("  help, -h, --help        Show this help message\n");
+}
+
+static int write_bash_completions(FILE *out) {
+  return fprintf(out,
+    "_myqs_nob_completions() {\n"
+    "  local cur prev\n"
+    "  cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+    "  prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
+    "  if [[ $COMP_CWORD -eq 1 ]]; then\n"
+    "    COMPREPLY=( $(compgen -W \"build run run-detach stop log lint install-desktop gpu-probe-benchmark system-stats-benchmark completions help -h --help\" -- \"$cur\") )\n"
+    "    return 0\n"
+    "  fi\n"
+    "  case \"$prev\" in\n"
+    "    log)\n"
+    "      COMPREPLY=( $(compgen -W \"-p --path -i --id -f --follow -h --help\" -- \"$cur\") )\n"
+    "      ;;\n"
+    "    completions)\n"
+    "      COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$cur\") )\n"
+    "      ;;\n"
+    "  esac\n"
+    "}\n"
+    "complete -F _myqs_nob_completions myqs_nob ./myqs_nob\n"
+  );
+}
+
+static void ensure_bash_completions_installed(void) {
+  const char *home = getenv("HOME");
+  if (!home || home[0] == '\0')
+    return;
+  const char *comp_dir = nob_temp_sprintf("%s/.local/share/bash-completion/completions", home);
+  const char *comp_path = nob_temp_sprintf("%s/myqs_nob", comp_dir);
+  if (nob_file_exists(comp_path))
+    return;
+  if (!nob_mkdir_if_not_exists(nob_temp_sprintf("%s/.local", home)) ||
+      !nob_mkdir_if_not_exists(nob_temp_sprintf("%s/.local/share", home)) ||
+      !nob_mkdir_if_not_exists(nob_temp_sprintf("%s/.local/share/bash-completion", home)) ||
+      !nob_mkdir_if_not_exists(comp_dir)) {
+    return;
+  }
+  FILE *f = fopen(comp_path, "w");
+  if (!f)
+    return;
+  write_bash_completions(f);
+  fclose(f);
+}
+
+static int print_completions(int argc, char **argv) {
+  const char *shell = argc > 2 ? argv[2] : "bash";
+  if (strcmp(shell, "bash") == 0) {
+    write_bash_completions(stdout);
+    return 0;
+  }
+  if (strcmp(shell, "zsh") == 0) {
+    printf(
+      "#compdef myqs_nob ./myqs_nob\n"
+      "_myqs_nob() {\n"
+      "  local -a commands\n"
+      "  commands=(\n"
+      "    'build:Build native helper binaries and QML plugins'\n"
+      "    'run:Build helpers and run Quickshell in foreground'\n"
+      "    'run-detach:Build helpers and run Quickshell detached'\n"
+      "    'stop:Stop running Quickshell instance'\n"
+      "    'log:Show Quickshell logs'\n"
+      "    'lint:Run qmllint on all QML files'\n"
+      "    'install-desktop:Install desktop entry for MyQuickshell'\n"
+      "    'gpu-probe-benchmark:Run GPU probe benchmark'\n"
+      "    'system-stats-benchmark:Run system stats benchmark'\n"
+      "    'completions:Print shell completions'\n"
+      "    'help:Show help message'\n"
+      "  )\n"
+      "  if (( CURRENT == 2 )); then\n"
+      "    _describe 'command' commands\n"
+      "  elif [[ ${words[2]} == log ]]; then\n"
+      "    _arguments '-p[Config path]' '--path[Config path]' '-i[Instance id]' '--id[Instance id]' '-f[Follow log]' '--follow[Follow log]' '-h[Help]' '--help[Help]'\n"
+      "  elif [[ ${words[2]} == completions ]]; then\n"
+      "    _values 'shell' bash zsh fish\n"
+      "  fi\n"
+      "}\n"
+      "compdef _myqs_nob myqs_nob ./myqs_nob\n"
+    );
+    return 0;
+  }
+  if (strcmp(shell, "fish") == 0) {
+    printf(
+      "complete -c myqs_nob -f\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'build' -d 'Build native helper binaries and QML plugins'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'run' -d 'Build helpers and run Quickshell in foreground'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'run-detach' -d 'Build helpers and run Quickshell detached'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'stop' -d 'Stop running Quickshell instance'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'log' -d 'Show Quickshell logs'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'lint' -d 'Run qmllint on all QML files'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'install-desktop' -d 'Install desktop entry'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'gpu-probe-benchmark' -d 'Run GPU probe benchmark'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'system-stats-benchmark' -d 'Run system stats benchmark'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'completions' -d 'Print shell completions'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -a 'help' -d 'Show help message'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s p -l path -d 'Config path'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s i -l id -d 'Instance id'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s f -l follow -d 'Follow log'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s h -l help -d 'Help'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'\n"
+    );
+    return 0;
+  }
+  nob_log(NOB_ERROR, "Unknown shell '%s'. Supported: bash, zsh, fish", shell);
+  return 2;
 }
 
 int main(int argc, char **argv) {
   NOB_GO_REBUILD_URSELF_PLUS(argc, argv, "nob.h");
+  ensure_bash_completions_installed();
   const char *target = argc > 1 ? argv[1] : "build";
+
+  if (strcmp(target, "help") == 0 || strcmp(target, "-h") == 0 || strcmp(target, "--help") == 0) {
+    print_help(argv[0]);
+    return 0;
+  }
+  if (strcmp(target, "completions") == 0)
+    return print_completions(argc, argv);
 
   if (strcmp(target, "build") == 0)
     return build_helpers() ? 0 : 1;
