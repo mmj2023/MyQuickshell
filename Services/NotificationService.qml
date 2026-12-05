@@ -88,6 +88,17 @@ Singleton {
     return Boolean(unreadNotificationIds[notificationId])
   }
 
+  function openNotificationLink(link) {
+    const url = String(link).trim()
+    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(url)
+    if (!schemeMatch)
+      return
+    const scheme = schemeMatch[1].toLowerCase()
+    if (scheme === "javascript" || scheme === "data" || scheme === "qrc")
+      return
+    Qt.openUrlExternally(url)
+  }
+
   function dismissAll() {
     const notifications = root.persistentNotifications
     for (let index = notifications.length - 1; index >= 0; index--) {

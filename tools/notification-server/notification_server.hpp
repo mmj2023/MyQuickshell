@@ -159,6 +159,7 @@ public:
   void sendReply(quint32 id, const QString &replyText);
   void closeNotification(NotificationPidNotification *notification,
                          quint32 reason);
+  quint32 allocateNotificationId();
 
 signals:
   void notification(NotificationPidNotification *notification);

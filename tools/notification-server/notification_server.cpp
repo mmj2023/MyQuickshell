@@ -3,11 +3,14 @@
 #include <QBuffer>
 #include <QDBusArgument>
 #include <QDBusConnectionInterface>
+#include <QDBusError>
 #include <QDBusMetaType>
 #include <QDBusReply>
 #include <QImage>
 #include <QLoggingCategory>
 #include <QtQml>
+
+#include <limits>
 
 namespace {
 
@@ -170,8 +173,7 @@ void NotificationPidNotification::update(
 
   QString imageDataKey;
   const QStringList imageDataKeys = {QStringLiteral("image-data"),
-                                     QStringLiteral("image_data"),
-                                     QStringLiteral("icon_data")};
+                                     QStringLiteral("image_data")};
   for (const auto &key : imageDataKeys) {
     if (hints_.contains(key)) {
       imageDataKey = key;
@@ -195,11 +197,23 @@ void NotificationPidNotification::update(
     }
     if (!imagePathKey.isEmpty()) {
       const QString path = hints_.value(imagePathKey).toString();
-      image_ = path.startsWith(QStringLiteral("file:"))
-                   ? path
-                   : QStringLiteral("image://icon/") + path;
+      if (!path.isEmpty()) {
+        image_ = path.startsWith(QStringLiteral("file:")) ||
+                         path.startsWith(QLatin1Char('/'))
+                     ? path
+                     : QStringLiteral("image://icon/") + path;
+      }
     }
   }
+
+  if (image_.isEmpty() && hints_.contains(QStringLiteral("icon_data")))
+    image_ = dataUrl(decodeImage(hints_.value(QStringLiteral("icon_data"))));
+
+  for (const auto &key :
+       {QStringLiteral("image-data"), QStringLiteral("image_data"),
+        QStringLiteral("image-path"), QStringLiteral("image_path"),
+        QStringLiteral("icon_data")})
+    hints_.remove(key);
 
   for (auto *action : actionObjects_)
     delete action;
@@ -384,12 +398,33 @@ NotificationPidServer::findNotification(uint id) const {
   return nullptr;
 }
 
+quint32 NotificationPidServer::allocateNotificationId() {
+  for (quint64 attempts = 0; attempts < std::numeric_limits<quint32>::max();
+       ++attempts) {
+    quint32 candidate = nextId_++;
+    if (candidate == 0) {
+      candidate = nextId_++;
+    }
+    if (nextId_ == 0)
+      nextId_ = 1;
+    if (!findNotification(candidate))
+      return candidate;
+  }
+  return 0;
+}
+
 uint NotificationPidServer::Notify(const QString &appName, uint replacesId,
                                    const QString &appIcon,
                                    const QString &summary, const QString &body,
                                    const QStringList &actions,
                                    const QVariantMap &hints,
                                    int expireTimeout) {
+  if (actions.size() % 2 != 0) {
+    sendErrorReply(QDBusError::InvalidArgs,
+                   QStringLiteral("Actions must be identifier/label pairs"));
+    return 0;
+  }
+
   quint32 senderPid = 0;
   if (calledFromDBus()) {
     const QString sender = message().service();
@@ -408,8 +443,15 @@ uint NotificationPidServer::Notify(const QString &appName, uint replacesId,
   NotificationPidNotification *notification =
       replacesId == 0 ? nullptr : findNotification(replacesId);
   const bool isNew = notification == nullptr;
-  if (isNew)
-    notification = new NotificationPidNotification(this, nextId_++);
+  if (isNew) {
+    const quint32 id = allocateNotificationId();
+    if (id == 0) {
+      sendErrorReply(QDBusError::LimitsExceeded,
+                     QStringLiteral("No notification IDs are available"));
+      return 0;
+    }
+    notification = new NotificationPidNotification(this, id);
+  }
 
   notification->update(appName, senderPid, appIcon, summary, body, actions,
                        hints, expireTimeout);
@@ -429,16 +471,25 @@ uint NotificationPidServer::Notify(const QString &appName, uint replacesId,
 
 void NotificationPidServer::CloseNotification(uint id) {
   auto *notification = findNotification(id);
-  if (notification)
-    notification->close(3);
+  if (!notification) {
+    sendErrorReply(QDBusError::InvalidArgs,
+                   QStringLiteral("Unknown notification ID"));
+    return;
+  }
+  notification->close(3);
 }
 
 QStringList NotificationPidServer::GetCapabilities() const {
-  return {QStringLiteral("persistence"),  QStringLiteral("body"),
-          QStringLiteral("body-markup"),  QStringLiteral("body-hyperlinks"),
-          QStringLiteral("body-images"),  QStringLiteral("actions"),
-          QStringLiteral("action-icons"), QStringLiteral("icon-static"),
-          QStringLiteral("inline-reply"), QStringLiteral("sound")};
+  return {QStringLiteral("persistence"),
+          QStringLiteral("body"),
+          QStringLiteral("body-markup"),
+          QStringLiteral("body-hyperlinks"),
+          QStringLiteral("body-images"),
+          QStringLiteral("actions"),
+          QStringLiteral("action-icons"),
+          QStringLiteral("icon-static"),
+          QStringLiteral("sound"),
+          QStringLiteral("x-myquickshell-inline-reply")};
 }
 
 QString
@@ -446,7 +497,9 @@ NotificationPidServer::GetServerInformation(QString &vendor, QString &version,
                                             QString &specVersion) const {
   vendor = QStringLiteral("MyQuickshell");
   version = QCoreApplication::applicationVersion();
-  specVersion = QStringLiteral("1.2");
+  if (version.isEmpty())
+    version = QStringLiteral("1.0");
+  specVersion = QStringLiteral("1.3");
   return QStringLiteral("MyQuickshell");
 }
 

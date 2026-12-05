@@ -16,12 +16,6 @@ Item {
   property var toastWindows: []
   property bool isFullscreen: false
 
-  function openNotificationLink(link) {
-    const url = String(link).trim()
-    if (/^(https?:|mailto:|file:)/i.test(url))
-      Qt.openUrlExternally(url)
-  }
-
   function iconSource(icon) {
     const value = String(icon || "").trim()
     if (!value)
@@ -76,12 +70,19 @@ Item {
 
   onIsFullscreenChanged: {
     for (const toast of root.toastWindows) {
-      if (root.isFullscreen && !toast.criticalToast)
-        toast.pauseToastTimer()
-      else
-        toast.resumeToastTimer()
+      toast.updateFullscreenState()
     }
     root.reflowToasts()
+  }
+
+  Connections {
+    target: SettingsData
+
+    function onNotificationToastsOverFullscreenChanged() {
+      for (const toast of root.toastWindows)
+        toast.updateFullscreenState()
+      root.reflowToasts()
+    }
   }
 
   Connections {
@@ -100,66 +101,119 @@ Item {
 
       property var notification: null
       property int stackOffset: 0
-      property int toastRemainingMs: 0
-      property double toastDeadline: 0
+      property int expiryRemainingMs: 0
+      property double expiryDeadline: 0
+      property int presentationRemainingMs: 0
+      property double presentationDeadline: 0
       property bool closing: false
+      property bool presentationHidden: false
+      property bool pointerHovered: false
 
       readonly property bool criticalToast: notification !== null
         && notification.urgency === NotificationUrgency.Critical
       readonly property bool stackVisible: root.parentScreen === Quickshell.screens[0]
         && notification !== null
-        && (criticalToast || !root.isFullscreen)
+        && !presentationHidden
+        && (!root.isFullscreen || SettingsData.notificationToastsOverFullscreen)
 
-      function startToastTimer() {
-        toastTimer.stop()
-        toastSurface.toastRemainingMs = 0
+      function startNotificationExpiry() {
+        notificationExpiryTimer.stop()
+        toastSurface.expiryRemainingMs = 0
 
         if (!toastSurface.notification)
           return
 
+        let interval
         // NotificationServer forwards the FDO timeout in milliseconds.
         const timeout = Number(toastSurface.notification.expireTimeout)
         if (timeout === 0)
           return
 
-        let interval
         if (Number.isFinite(timeout) && timeout > 0) {
           interval = Math.min(2147483647, Math.max(1, Math.round(timeout)))
         } else {
           if (Number.isFinite(timeout) && timeout !== -1)
             console.warn("NotificationToastOverlay: invalid notification timeout", timeout)
           if (toastSurface.criticalToast)
-            interval = 10000
-          else
-            interval = toastSurface.notification.urgency === NotificationUrgency.Low
-              ? 5000 : 7000
+            return
+          interval = toastSurface.notification.urgency === NotificationUrgency.Low
+            ? 5000 : 7000
         }
 
-        toastSurface.toastRemainingMs = interval
-        if (root.isFullscreen && !toastSurface.criticalToast)
+        toastSurface.expiryRemainingMs = interval
+        if (toastSurface.pointerHovered
+            || (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen))
           return
-        toastSurface.toastDeadline = Date.now() + interval
-        toastTimer.interval = interval
-        toastTimer.restart()
+        toastSurface.expiryDeadline = Date.now() + interval
+        notificationExpiryTimer.interval = interval
+        notificationExpiryTimer.restart()
       }
 
-      function pauseToastTimer() {
-        if (!toastTimer.running)
+      function pauseNotificationExpiry() {
+        if (!notificationExpiryTimer.running)
           return
-        toastSurface.toastRemainingMs = Math.max(
-          1, toastSurface.toastDeadline - Date.now()
+        toastSurface.expiryRemainingMs = Math.max(
+          1, toastSurface.expiryDeadline - Date.now()
         )
-        toastTimer.stop()
+        notificationExpiryTimer.stop()
       }
 
-      function resumeToastTimer() {
-        if ((root.isFullscreen && !toastSurface.criticalToast)
-            || toastSurface.toastRemainingMs <= 0
+      function resumeNotificationExpiry() {
+        if (toastSurface.pointerHovered
+            || (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen)
+            || toastSurface.expiryRemainingMs <= 0
             || !toastSurface.notification)
           return
-        toastTimer.interval = toastSurface.toastRemainingMs
-        toastSurface.toastDeadline = Date.now() + toastSurface.toastRemainingMs
-        toastTimer.restart()
+        notificationExpiryTimer.interval = toastSurface.expiryRemainingMs
+        toastSurface.expiryDeadline = Date.now() + toastSurface.expiryRemainingMs
+        notificationExpiryTimer.restart()
+      }
+
+      function startFullscreenPresentationTimer() {
+        fullscreenPresentationTimer.stop()
+        if (!root.isFullscreen || !SettingsData.notificationToastsOverFullscreen
+            || toastSurface.presentationHidden)
+          return
+        toastSurface.presentationRemainingMs = 3000
+        toastSurface.resumeFullscreenPresentationTimer()
+      }
+
+      function pauseFullscreenPresentationTimer() {
+        if (!fullscreenPresentationTimer.running)
+          return
+        toastSurface.presentationRemainingMs = Math.max(
+          1, toastSurface.presentationDeadline - Date.now()
+        )
+        fullscreenPresentationTimer.stop()
+      }
+
+      function resumeFullscreenPresentationTimer() {
+        if (toastSurface.pointerHovered || !root.isFullscreen
+            || !SettingsData.notificationToastsOverFullscreen
+            || toastSurface.presentationHidden
+            || toastSurface.presentationRemainingMs <= 0)
+          return
+        fullscreenPresentationTimer.interval = toastSurface.presentationRemainingMs
+        toastSurface.presentationDeadline = Date.now()
+          + toastSurface.presentationRemainingMs
+        fullscreenPresentationTimer.restart()
+      }
+
+      function updateFullscreenState() {
+        if (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen) {
+          toastSurface.pauseNotificationExpiry()
+          toastSurface.pauseFullscreenPresentationTimer()
+        } else {
+          toastSurface.resumeNotificationExpiry()
+          toastSurface.startFullscreenPresentationTimer()
+        }
+      }
+
+      function updateNotification() {
+        toastSurface.presentationHidden = false
+        toastSurface.startNotificationExpiry()
+        toastSurface.updateFullscreenState()
+        root.reflowToasts()
       }
 
       function invokeAction(action) {
@@ -178,7 +232,7 @@ Item {
         root.reflowToasts()
       })
 
-      Component.onCompleted: toastSurface.startToastTimer()
+      Component.onCompleted: toastSurface.updateNotification()
 
       screen: root.parentScreen
       visible: toastSurface.stackVisible
@@ -202,6 +256,7 @@ Item {
       WlrLayershell.namespace: "myquickshell-notification-toast-"
         + String(toastSurface.notification ? toastSurface.notification.id : "new")
       WlrLayershell.layer: toastSurface.criticalToast
+        || (root.isFullscreen && SettingsData.notificationToastsOverFullscreen)
         ? WlrLayer.Overlay : WlrLayer.Top
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
@@ -209,11 +264,12 @@ Item {
         target: toastSurface.notification
         ignoreUnknownSignals: true
 
-        function onSummaryChanged() { toastSurface.startToastTimer() }
-        function onBodyChanged() { toastSurface.startToastTimer() }
-        function onActionsChanged() { toastSurface.startToastTimer() }
-        function onUrgencyChanged() { toastSurface.startToastTimer() }
-        function onExpireTimeoutChanged() { toastSurface.startToastTimer() }
+        function onSummaryChanged() { toastSurface.updateNotification() }
+        function onBodyChanged() { toastSurface.updateNotification() }
+        function onActionsChanged() { toastSurface.updateNotification() }
+        function onUrgencyChanged() { toastSurface.updateNotification() }
+        function onExpireTimeoutChanged() { toastSurface.updateNotification() }
+        function onPropertiesChanged() { toastSurface.updateNotification() }
 
         function onClosed() {
           root.closeToast(toastSurface, "")
@@ -226,8 +282,16 @@ Item {
       }
 
       Timer {
-        id: toastTimer
+        id: notificationExpiryTimer
         onTriggered: root.closeToast(toastSurface, "expire")
+      }
+
+      Timer {
+        id: fullscreenPresentationTimer
+        onTriggered: {
+          toastSurface.presentationHidden = true
+          root.reflowToasts()
+        }
       }
 
       Rectangle {
@@ -239,6 +303,19 @@ Item {
         border.width: 1
         border.color: Theme.withAlpha(Theme.outline, 0.35)
 
+        HoverHandler {
+          onHoveredChanged: {
+            toastSurface.pointerHovered = hovered
+            if (hovered) {
+              toastSurface.pauseNotificationExpiry()
+              toastSurface.pauseFullscreenPresentationTimer()
+            } else {
+              toastSurface.resumeNotificationExpiry()
+              toastSurface.resumeFullscreenPresentationTimer()
+            }
+          }
+        }
+
         ColumnLayout {
           id: toastColumn
           anchors.fill: parent
@@ -247,6 +324,15 @@ Item {
 
           RowLayout {
             Layout.fillWidth: true
+
+            IconImage {
+              Layout.preferredWidth: Theme.iconSize
+              Layout.preferredHeight: Theme.iconSize
+              source: toastSurface.notification
+                ? root.iconSource(toastSurface.notification.appIcon) : ""
+              visible: status === Image.Ready
+              asynchronous: true
+            }
 
             Text {
               Layout.fillWidth: true
@@ -293,7 +379,9 @@ Item {
             wrapMode: Text.Wrap
             textFormat: Text.RichText
             linkColor: Theme.primary
-            onLinkActivated: function(link) { root.openNotificationLink(link) }
+            onLinkActivated: function(link) {
+              NotificationService.openNotificationLink(link)
+            }
           }
 
           Item {

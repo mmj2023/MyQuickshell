@@ -19,12 +19,6 @@ BasePill {
 
   onClicked: root.toggleCenter()
 
-  function openNotificationLink(link) {
-    const url = String(link).trim()
-    if (/^(https?:|mailto:|file:)/i.test(url))
-      Qt.openUrlExternally(url)
-  }
-
   function iconSource(icon) {
     const value = String(icon || "").trim()
     if (!value)
@@ -199,6 +193,49 @@ BasePill {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
               onClicked: NotificationService.dismissAll()
+            }
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Theme.spaceS
+
+          Text {
+            Layout.fillWidth: true
+            text: qsTr("Brief toasts over fullscreen")
+            color: Theme.withAlpha(Theme.surfaceText, 0.8)
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+          }
+
+          Rectangle {
+            implicitWidth: fullscreenToastLabel.implicitWidth + Theme.spaceM * 2
+            implicitHeight: fullscreenToastLabel.implicitHeight + Theme.spaceS
+            radius: Theme.hoverRadius
+            color: SettingsData.notificationToastsOverFullscreen
+              ? Theme.withAlpha(Theme.primary, 0.18) : "transparent"
+            border.width: 1
+            border.color: Theme.withAlpha(Theme.outline, 0.35)
+
+            Text {
+              id: fullscreenToastLabel
+              anchors.centerIn: parent
+              text: SettingsData.notificationToastsOverFullscreen
+                ? qsTr("On - 3 sec") : qsTr("Off")
+              color: SettingsData.notificationToastsOverFullscreen
+                ? Theme.primary : Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: SettingsData.set(
+                "notificationToastsOverFullscreen",
+                !SettingsData.notificationToastsOverFullscreen
+              )
             }
           }
         }
@@ -409,7 +446,9 @@ BasePill {
                 wrapMode: Text.Wrap
                 textFormat: Text.RichText
                 linkColor: Theme.primary
-                onLinkActivated: function(link) { root.openNotificationLink(link) }
+                onLinkActivated: function(link) {
+                  NotificationService.openNotificationLink(link)
+                }
               }
 
               Item {
@@ -761,7 +800,7 @@ BasePill {
                     elide: Text.ElideRight
                     linkColor: Theme.primary
                     onLinkActivated: function(link) {
-                      root.openNotificationLink(link)
+                      NotificationService.openNotificationLink(link)
                     }
                   }
 
