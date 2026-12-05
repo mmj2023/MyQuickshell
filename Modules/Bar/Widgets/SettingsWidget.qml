@@ -613,6 +613,27 @@ BasePill {
           }
 
           Text {
+            id: lockButtonLabel
+            anchors.right: doneButtonLabel.left
+            anchors.rightMargin: Theme.spaceM
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Lock"
+            color: Theme.primary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            MouseArea {
+              anchors.fill: parent
+              anchors.margins: Theme.spaceXS
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.panelOpen = false
+                LockScreenService.activate()
+              }
+            }
+          }
+
+          Text {
+            id: doneButtonLabel
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "Done"
@@ -671,6 +692,87 @@ BasePill {
             active: root.activeQuickSection === "sound"
             available: root.audioReady
             onClicked: root.toggleQuickSection("sound")
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          height: lockScreenSettings.implicitHeight + Theme.spaceM * 2
+          radius: Theme.cornerRadius
+          color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
+
+          Column {
+            id: lockScreenSettings
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            spacing: Theme.spaceXS
+
+            Text {
+              text: "Lock screen"
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              font.weight: Font.DemiBold
+            }
+
+            Repeater {
+              model: [
+                { key: "lockScreenShowDate", label: "Show date" },
+                { key: "lockScreenShowMediaPlayer", label: "Show media controls" },
+                { key: "lockScreenShowNotificationCount", label: "Show notification count" }
+              ]
+
+              delegate: Item {
+                id: lockSettingRow
+                required property var modelData
+                readonly property bool checked: SettingsData[modelData.key]
+                width: lockScreenSettings.width
+                height: Theme.spaceXL
+
+                Text {
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: lockSettingRow.modelData.label
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                }
+
+                Rectangle {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Theme.spaceXL + Theme.spaceM
+                  height: Theme.spaceM
+                  radius: Theme.pillRadius
+                  color: lockSettingRow.checked
+                    ? Theme.primary : Theme.surfaceContainer
+                  border.width: 1
+                  border.color: lockSettingRow.checked
+                    ? Theme.primary : Theme.outlineVariant
+
+                  Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: lockSettingRow.checked
+                      ? parent.width - width - Theme.spaceXXS
+                      : Theme.spaceXXS
+                    width: Theme.spaceS
+                    height: Theme.spaceS
+                    radius: Theme.pillRadius
+                    color: lockSettingRow.checked
+                      ? Theme.primaryText : Theme.surfaceVariantText
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: SettingsData.set(
+                    lockSettingRow.modelData.key, !lockSettingRow.checked
+                  )
+                }
+              }
+            }
           }
         }
 

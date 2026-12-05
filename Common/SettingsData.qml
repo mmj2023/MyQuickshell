@@ -55,6 +55,10 @@ Singleton {
   property bool notesSearchVisible: false
   property bool notificationSoundsEnabled: true
   property bool notificationFocusTmuxFallback: true
+  property bool notificationToastsOverFullscreen: false
+  property bool lockScreenShowDate: true
+  property bool lockScreenShowMediaPlayer: true
+  property bool lockScreenShowNotificationCount: false
   property var notificationHistory: Util.cloneDef(Spec.SPEC["notificationHistory"].def)
   property var calendarEvents: []
   property int pomodoroWorkMinutes: 25
@@ -83,6 +87,11 @@ Singleton {
   property bool wallpaperCycleEnabled: false
   property int wallpaperIntervalMinutes: 30
   property string wallpaperFit: "cover"
+  property int desktopIconSize: 64
+  property string desktopIconTheme: "system"
+  property bool desktopIconsVisible: true
+  property var desktopIconPositions: ({})
+  property string desktopPointerTarget: "desktop"
   property string wallpaperShortcut: ""
   property string screenshotDirectory: ""
   property string screenshotShortcut: "SUPER + SHIFT + S"
@@ -97,6 +106,8 @@ Singleton {
   property bool screenshotShowMagnifier: true
   property bool screenshotMagnifierSquare: false
   property bool screenshotShowPointer: true
+  property string screenshotOcrLanguages: "eng"
+  property bool screenshotOcrUseVlm: false
   property string windowSwitcherShortcut: "ALT + Tab"
   property string mediaVolumeUpShortcut: "XF86AudioRaiseVolume"
   property string mediaVolumeDownShortcut: "XF86AudioLowerVolume"
