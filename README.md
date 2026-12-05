@@ -84,9 +84,23 @@ relative (`:set nu relativenumber`).
 
 ## Runtime dependencies
 
-- **Required:** Quickshell 0.3.1 or newer with Qt 6 (including the
+- **Required:** Quickshell 0.3.2 or newer with Qt 6 (including the
   `quickshell` and `qs` command-line tools), and a Wayland compositor
   supporting `wlr-layer-shell`.
+- **Lock screen:** Open it from Quick settings → Lock. It uses Quickshell's
+  Wayland session-lock protocol and PAM's `login` service; successful PAM
+  authentication is required to unlock. The clock/date, media controls, and
+  notification count are shown without rendering a wallpaper, and the media
+  and notification options are configurable in Quick settings. The lock uses
+  an opaque themed background: Quickshell 0.3.2's `WlSessionLockSurface` does
+  not support `BackgroundEffect`, so lock-screen blur is not available here.
+  Suspend, restart, and power-off controls use optional `systemctl`; if
+  unavailable, the failed action is reported on the lock screen.
+  The Hyprland lock bind waits for MyQuickshell's secure-state confirmation,
+  then checks for a running DMS process before trying DMS, and finally tries
+  Hyprlock. Its bounded IPC checks use `timeout`; DMS detection uses `pidof`.
+  If Hyprlock is missing or fails, the helper requests a final systemd
+  `loginctl lock-session`.
 - **System statistics and GPU telemetry:** Bash runs the telemetry probes. The
   CPU and memory probe prefers its compiled C helper and falls back to the
   shell/awk collector. The DRM fdinfo scanner prefers its compiled C helper;
@@ -130,6 +144,10 @@ relative (`:set nu relativenumber`).
   MyQuickshell falls back to Quickshell's native `NotificationServer`. Without
   the plugin, focus uses the active attached tmux pane captured when the
   notification arrived.
+  The owned server implements the freedesktop Notifications 1.3 D-Bus
+  interface, including actions, markup, hyperlinks, images, sound hints, and
+  persistence; inline replies are exposed as a MyQuickshell extension. The
+  notification protocol has no standard video payload.
   When sender ancestry cannot be matched to a pane, the same conservative
   fallback is used. Without `tmux`, process ancestry (`ps`), or an attached
   client that maps to a Hyprland window, the fallback does not guess. Direct
@@ -166,15 +184,28 @@ relative (`:set nu relativenumber`).
   `cwebp` command and AVIF encoding uses optional `avifenc`; PNG remains
   available without either encoder, and choosing an encoded format without its
   encoder reports an error instead of silently changing formats. All three
-  formats preserve transparent erase holes.
+  formats preserve transparent erase holes. After saving, a floating result
+  thumbnail offers Open, Copy, Folder, Trash, and Close actions. Open and Folder
+  use optional `xdg-open`; Trash uses `gio` to move the image to the desktop
+  trash, and reports an error if that tool is unavailable.
   The zoom magnifier shows the pointed pixel's HEX and RGBA values and Ctrl+Shift+C
   copies them; this color readout requires optional ImageMagick `magick` and
   `od` from coreutils. Without either, zoom remains available but color sampling
   does not.
   The editor's Copy text action runs optional Tesseract OCR on the selected
-  region (or full display) and copies recognized text to the clipboard. It uses
-  the optional `tesseract` command and `wl-copy`; without Tesseract, image capture
-  and image-copy actions remain available, but text extraction does not.
+  region (or full display) and copies recognized text to the clipboard. Choose
+  one or more installed language model codes in the Screenshot settings, joined
+  with `+` (for example `eng+spa`); available codes are shown there. Tesseract
+  language data can be installed from the settings on Arch Linux using optional
+  `pkexec` and `pacman`; on other distributions, install the matching
+  `tesseract-data-*` packages with the system package manager. The editor's
+  Select text action shows selectable OCR word boxes; drag across words and use
+  Ctrl+C to copy the selection, or Escape to close the text layer. Emoji and
+  Nerd Font private-use icons depend on model support and may not be recognized.
+  OCR uses the optional `tesseract` command and `wl-copy`; without Tesseract,
+  image capture and image-copy actions remain available, but text extraction
+  does not. Without `pkexec` or `pacman`, language models can still be installed
+  manually.
   Escape cancels. The editor toolbar's Copy button and Ctrl+C copy the captured
   region, or the full display if no region was selected; Ctrl+S saves it, and
   Ctrl+Shift+S does both. Copying requires the optional `wl-copy` command from
@@ -251,6 +282,38 @@ relative (`:set nu relativenumber`).
   still frame. Capturing a window requires compositor support for
   `hyprland-toplevel-export-v1`; if the window closes or capture is unavailable,
   the wallpaper falls back to the theme surface.
+- **Desktop surface:** MyQuickshell renders desktop icons over its wallpaper
+  layer without starting `pcmanfm-qt --desktop`, so the desktop layer never
+  takes keyboard focus. It reads the XDG Desktop folder, opens launcher files
+  with `gio launch`, opens other files and folders with `xdg-open`, and provides
+  a right-click menu for creating a folder, refreshing or hiding icons, opening
+  the Desktop folder, changing wallpapers, and starting screenshots. The menu
+  can route pointer input to either the desktop controls or interactive
+  wallpaper content; right-click remains reserved for opening that menu.
+  Select an installed XDG icon theme in the desktop menu. Icons support
+  Ctrl/Shift and marquee multi-selection, and can be dragged to reposition;
+  positions are saved in shell settings. Choose Small, Medium, Large, or Extra
+  Large icons from the same menu, or set any custom integer size from 1 to 512
+  pixels. Drag files onto the desktop to copy or move
+  them, onto folders or Trash to transfer/delete them, or onto application
+  launchers to open them with that application. File operations use optional
+  `gio`; without it, desktop icon rearrangement still works but file transfers
+  and Trash drops are unavailable. Item menus include Open, Open in the default
+  file browser, Cut/Copy/Paste, Rename, Properties, Move to Trash, and confirmed
+  permanent deletion. Rename uses a short-lived focused dialog; permanent
+  deletion uses `rm -r` only after confirmation, while Move to Trash remains
+  available as the reversible alternative. The desktop surface itself remains
+  non-focusable. Clipboard file operations require
+  optional `wl-copy`/`wl-paste` from `wl-clipboard`. Archive menus offer Extract
+  Here and Extract To using optional `file-roller`; without it, archives can
+  still be opened with their default application. Explicit file-manager
+  shortcuts (such as Computer, Network, and Trash) open in the default file
+  browser selected for `inode/directory`; this lookup uses optional `xdg-mime`,
+  and launching that browser uses `gio`. Other files and links open through
+  optional `xdg-open` and their default applications. Other desktop launcher
+  activation also uses `gio launch`. Desktop scanning and custom icon theme
+  discovery require the system `find` utility; without it, desktop icons cannot
+  be listed or refreshed and only the system icon theme is available.
 - **Wallpaper keyboard shortcut:** In the wallpaper library, record a chord
   and apply it to check Hyprland's reported binds, then install it through
   Hyprland's dynamic Lua binding API. The selected chord is persisted in
@@ -374,6 +437,7 @@ Copyright (C) 2026 mmj2023
 - `Services/` - headless singletons that talk to the system
 - `Modules/Bar/` - the visible top bar
 - `Modules/Bar/Widgets/` - reusable widgets (Clock, Workspaces, SystemTray)
+- `Modules/Lock/` - Wayland session-lock surfaces and authentication UI
 
 ## Running
 
@@ -385,6 +449,9 @@ cc -o myqs_nob nob.c # bootstrap the C build driver once
 ./myqs_nob log       # follow project logs and print instance IDs
 ```
 
+The driver executable must be named `myqs_nob`; do not bootstrap it as `nob`.
+Before investigating runtime errors, check `./myqs_nob log` first whenever a
+shell instance is already running; it follows the log until interrupted.
 The `myqs_nob run` commands build the native CPU/memory and GPU helpers and register
 the shell's desktop entry under `$XDG_DATA_HOME/applications` (or
 `~/.local/share/applications`) so desktop portals can resolve its application

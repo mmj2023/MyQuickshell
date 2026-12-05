@@ -4,21 +4,26 @@
 
 This project is a Quickshell desktop shell, not a conventional app with a test runner.
 
-- Build the native CPU/memory and GPU collectors: `./nob build`
-- Run the shell in the foreground: `./nob run`
-- Run it detached: `./nob run-detach`
-- Stop the detached instance: `./nob stop`
-- Lint the QML project: `./nob lint`
+- Build the native CPU/memory and GPU collectors: `./myqs_nob build`
+- Run the shell in the foreground: `./myqs_nob run`
+- Run it detached: `./myqs_nob run-detach`
+- Stop the detached instance: `./myqs_nob stop`
+- Lint the QML project: `./myqs_nob lint`
 - Direct shell start: `quickshell -p .` or `quickshell -p . -d` (run
-  `./nob install-desktop` first so desktop portals can resolve the app ID)
+  `./myqs_nob install-desktop` first so desktop portals can resolve the app ID)
 
-Bootstrap the build driver once with `cc -o nob nob.c`; it rebuilds itself when
-`nob.c` or `nob.h` changes. The Makefile remains available as a legacy interface;
-new development and validation should use `nob`.
+The build driver executable is named `myqs_nob`. Bootstrap it once with
+`cc -o myqs_nob nob.c`; it rebuilds itself when `nob.c` or `nob.h` changes.
+Do not compile it as `nob` or use `./nob`. The Makefile remains available as a
+legacy interface; new development and validation should use `myqs_nob`.
 
-`./nob lint` is the repo's validation command. It runs `qmllint -I . shell.qml`
+`./myqs_nob lint` is the repo's validation command. It runs `qmllint -I . shell.qml`
 and all project QML files, excluding `.git`; this is the closest thing to a
 project-wide check.
+
+Before investigating runtime errors, if a shell instance is already running,
+check it first with `./myqs_nob log`. This follows the shell log; stop only the
+log follower after collecting the relevant output.
 
 There is no automated unit test suite in this repo. For a focused validation of a single file, use the same QML linter approach directly, for example:
 

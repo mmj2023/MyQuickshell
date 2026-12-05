@@ -1,5 +1,17 @@
 # Shared agent instructions for MyQuickshell
 
+## Build driver
+
+This repository's build driver is `./myqs_nob`. Use it for build, run, stop,
+desktop installation, and lint commands (for example `./myqs_nob lint`). If it
+needs bootstrapping, run `cc -o myqs_nob nob.c`. Do not use `./nob` or build the
+driver under the name `nob`. This applies to every coding agent and is also
+documented in `.github/copilot-instructions.md`.
+
+Before investigating runtime errors, if a shell instance is already running,
+check it first with `./myqs_nob log`. The command follows the shell log; stop
+only the log follower after collecting the relevant output.
+
 Personal workspace behavior and live-Hyprland safety requirements are
 versioned in `~/dotfiles/agent-guidance/AGENTS.md`. Read that file and its
 `myquickshell-bar-and-notes` skill before changing bar layering, special
@@ -99,7 +111,10 @@ default control style does not match the shell theme. For every such control:
 - For OCR features, preserve the user's selected input bounds through capture
   and processing. Verify which image region reaches OCR and assess recognition
   quality on representative images; successful execution or non-empty output
-  alone is not sufficient validation.
+  alone is not sufficient validation. For `grabToImage` pipelines, use the
+  actual OCR raster dimensions reported by the engine (such as Tesseract's TSV
+  page row) for coordinate transforms, not requested target sizes or assumed
+  device-pixel ratios.
 - Keep UI widgets declarative and put compositor/system integration in
   `Services/`.
 
