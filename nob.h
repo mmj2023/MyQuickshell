@@ -20,8 +20,8 @@
       ```
 
       ```console
-      $ cc -o nob nob.c
-      $ ./nob
+      $ cc -o myqs_nob nob.c
+      $ ./myqs_nob
       ```
 
       The `nob` automatically rebuilds itself if `nob.c` is modified thanks to
@@ -879,7 +879,7 @@ NOBDEF char *nob_temp_running_executable_path(void);
 //         return 0;
 //     }
 //
-//   After you added this macro every time you run ./nob it will detect
+//   After you added this macro every time you run ./myqs_nob it will detect
 //   that you modified its original source code and will try to rebuild itself
 //   before doing any actual work. So you only need to bootstrap your build system
 //   once.
@@ -890,7 +890,7 @@ NOBDEF char *nob_temp_running_executable_path(void);
 //   The rebuilding is done by using the NOB_REBUILD_URSELF macro which you can redefine
 //   if you need a special way of bootstraping your build system. (which I personally
 //   do not recommend since the whole idea of NoBuild is to keep the process of bootstrapping
-//   as simple as possible and doing all of the actual work inside of ./nob)
+//   as simple as possible and doing all of the actual work inside of ./myqs_nob)
 //
 NOBDEF void nob__go_rebuild_urself(int argc, char **argv, const char *source_path, ...);
 #define NOB_GO_REBUILD_URSELF(argc, argv) nob__go_rebuild_urself(argc, argv, __FILE__, NULL)
@@ -1092,7 +1092,7 @@ NOBDEF void nob__go_rebuild_urself(int argc, char **argv, const char *source_pat
     const char *binary_path = nob_shift(argv, argc);
 #ifdef _WIN32
     // On Windows executables almost always invoked without extension, so
-    // it's ./nob, not ./nob.exe. For renaming the extension is a must.
+    // it's ./myqs_nob, not ./myqs_nob.exe. For renaming the extension is a must.
     if (!nob_sv_ends_with_cstr(nob_sv_from_cstr(binary_path), ".exe")) {
         binary_path = nob_temp_sprintf("%s.exe", binary_path);
     }

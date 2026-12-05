@@ -457,7 +457,7 @@ static bool log_shell(int argc, char **argv) {
 
   if (!show_help && !has_id) {
     nob_log(NOB_INFO,
-        "MyQuickshell instance IDs (select one with ./nob log -i <id>):");
+        "MyQuickshell instance IDs (select one with ./myqs_nob log -i <id>):");
     Nob_Cmd list = {0};
     nob_cmd_append(&list, "qs", "list", "--json", "--path", ".");
     if (!nob_cmd_run(&list))

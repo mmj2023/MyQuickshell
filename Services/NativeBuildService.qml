@@ -58,7 +58,7 @@ Singleton {
     id: buildProcess
     command: [
       "bash", "-c",
-      "{ cd \"$1\" && cc -o nob nob.c && ./nob build; } 2>&1",
+      "{ cd \"$1\" && cc -o myqs_nob nob.c && ./myqs_nob build; } 2>&1",
       "myquickshell-build", root.shellDir
     ]
     stdout: StdioCollector {
