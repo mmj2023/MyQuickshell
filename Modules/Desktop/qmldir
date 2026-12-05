@@ -1,0 +1,3 @@
+module qs.Modules.Desktop
+DesktopSurface 1.0 DesktopSurface.qml
+DesktopItemDialog 1.0 DesktopItemDialog.qml

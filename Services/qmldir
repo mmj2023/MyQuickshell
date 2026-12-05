@@ -1,5 +1,6 @@
 module qs.Services
 singleton ClockService 1.0 ClockService.qml
+singleton DesktopService 1.0 DesktopService.qml
 singleton DMSService 1.0 DMSService.qml
 singleton MatugenService 1.0 MatugenService.qml
 singleton LyricsService 1.0 LyricsService.qml
@@ -21,3 +22,4 @@ singleton NotificationService 1.0 NotificationService.qml
 singleton NotificationAudioService 1.0 NotificationAudioService.qml
 singleton NotificationFocusService 1.0 NotificationFocusService.qml
 singleton MediaControlsService 1.0 MediaControlsService.qml
+singleton LockScreenService 1.0 LockScreenService.qml

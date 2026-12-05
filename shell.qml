@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Modules.Bar
 import qs.Modules.Screenshot
+import qs.Modules.Lock
 import qs.Modules.Wallpaper
 import qs.Services
 
@@ -17,6 +18,7 @@ ShellRoot {
   Component.onCompleted: NativeBuildService.checkForMissingHelpers()
 
   Bar { id: bar }
+  LockScreenManager { }
   ScreenshotManager { }
   WallpaperManager { }
   WindowSwitcher { }

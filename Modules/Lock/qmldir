@@ -1,0 +1,3 @@
+module qs.Modules.Lock
+LockScreenManager 1.0 LockScreenManager.qml
+LockScreenSurface 1.0 LockScreenSurface.qml

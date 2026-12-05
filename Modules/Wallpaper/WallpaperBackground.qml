@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Common
+import qs.Modules.Desktop
 import qs.Services
 
 PanelWindow {
@@ -131,6 +132,12 @@ PanelWindow {
           root.targetScreen
         ) === modelData.id
       }
+    }
+
+    // Keep desktop controls inside the existing non-focusable background layer.
+    DesktopSurface {
+      anchors.fill: parent
+      targetScreen: root.targetScreen
     }
   }
 }

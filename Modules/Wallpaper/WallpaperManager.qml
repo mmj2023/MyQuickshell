@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import qs.Modules.Desktop
 import qs.Services
 
 Item {
@@ -28,6 +29,8 @@ Item {
       }
     }
   }
+
+  DesktopItemDialog { }
 
   IpcHandler {
     target: "wallpaper"
