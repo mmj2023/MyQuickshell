@@ -49,6 +49,7 @@ Singleton {
   property bool includeLiveAnnotationUiInScreenshot: false
   property string captureLiveSourcePath: ""
   property string captureLiveSourceScreenName: ""
+  property bool captureIsDebugScreenshot: false
   property var suspendedLiveAnnotationState: null
   property bool liveScreenshotSourceCapturePending: false
   property string liveScreenshotSourceScreenName: ""
@@ -56,6 +57,12 @@ Singleton {
   property bool liveScreenshotSourceRestoreAnimationPending: false
   property var liveScreenshotSourceCleanupQueue: []
   property int liveScreenshotSourceSequence: 0
+  property var screenshotSessionStack: []
+  property bool pendingNestedScreenshot: false
+  property double lastCaptureStartRequestAt: 0
+  property bool debugScreenshotFramePending: false
+  property string debugScreenshotFramePath: ""
+  property int debugScreenshotFrameSequence: 0
   property string presenterMode: ""
   property bool freezeFrame: false
   property real liveAnnotationZoomScale: 1
@@ -91,6 +98,7 @@ Singleton {
   property var zoomExportBaseState: null
   property string activeCaptureMode: "region"
   property string annotationTool: "pen"
+  property string pixelateMode: "standard"
   property string eraserMode: "item"
   property color annotationColor: Theme.primary
   readonly property color annotationColorTarget: {
@@ -145,21 +153,55 @@ Singleton {
   property real selectionEndX: 0
   property real selectionEndY: 0
   property string outputPath: ""
+  property int saveOperationSequence: 0
+  property int activeSaveOperation: 0
+  property int mkdirSaveOperation: 0
   property string webpSourcePath: ""
+  property string webpOutputPath: ""
+  property int webpSaveOperation: 0
   property bool webpEncodeSucceeded: false
+  property bool webpCleanupRemoveOutput: false
   property string avifSourcePath: ""
+  property string avifOutputPath: ""
+  property int avifSaveOperation: 0
   property bool avifEncodeSucceeded: false
+  property bool avifCleanupRemoveOutput: false
   property bool copyOnly: false
   property bool copyAfterSave: false
   property bool clipboardCopyOnly: false
   property var clipboardQueue: []
   property int copySequence: 0
   property string copyTempPath: ""
+  property bool resumeScreenshotAfterCopy: false
   property int textCopySequence: 0
   property bool textCopyCapturePending: false
   property string textCopyImagePath: ""
   property string textCopyClipboardText: ""
   property string textCopyReturnPhase: "select"
+  property string screenshotResultPath: ""
+  property string screenshotResultAction: ""
+  property string screenshotResultActionPath: ""
+  readonly property bool screenshotResultActionPending:
+    screenshotResultActionProcess.running
+  property var ocrAvailableLanguages: []
+  property bool ocrLanguagesLoaded: false
+  property bool screenshotOcrPendingStart: false
+  property string ocrLanguageLoadError: ""
+  property bool ocrLanguageInstallPending: false
+  property string ocrLanguageInstallError: ""
+  property var screenshotOcrWords: []
+  property bool screenshotOcrTextLayerVisible: false
+  property int screenshotOcrSelectionStart: -1
+  property int screenshotOcrSelectionEnd: -1
+  property int screenshotOcrWordsMappingVersion: 0
+  readonly property int screenshotOcrMappingVersion: 2
+  property real screenshotOcrRegionX: 0
+  property real screenshotOcrRegionY: 0
+  property real screenshotOcrRegionWidth: 0
+  property real screenshotOcrRegionHeight: 0
+  property int screenshotOcrImageWidth: 0
+  property int screenshotOcrImageHeight: 0
+  property string screenshotOcrAction: "copy"
   property string pixelSampleSourcePath: ""
   property string pixelSampleRawPath: ""
   property bool pixelSampleSourceReady: false
@@ -189,6 +231,9 @@ Singleton {
   signal pixelColorSampled()
   signal liveScreenshotSourceRequested()
   signal liveScreenshotSourceFrameReady(string screenName)
+  signal screenshotSessionSuspended()
+  signal screenshotSessionResumed()
+  signal nestedScreenshotFrameRequested(string screenName, string outputPath)
 
   onAnnotationsChanged: {
     if (root.liveAnnotationActive)
@@ -234,7 +279,10 @@ Singleton {
       return
     }
     pixelPrepareProcess.command = [
-      "magick", path, "-depth", "8", "rgba:" + root.pixelSampleRawPath
+      "sh", "-c",
+      "magick \"$1\" -format '%w %h\\n' info: && "
+        + "magick \"$1\" -depth 8 rgba:\"$2\"",
+      "myquickshell-pixel-prepare", path, root.pixelSampleRawPath
     ]
     pixelPrepareProcess.running = true
   }
@@ -318,7 +366,7 @@ Singleton {
     const clipboardText = root.pixelColorHex + "\n" + root.pixelColorRgba
     pixelColorClipboardProcess.command = [
       "sh", "-c",
-      "printf '%s' \"$1\" | wl-copy --type text/plain;charset=utf-8",
+      "printf '%s' \"$1\" | wl-copy --type 'text/plain;charset=utf-8'",
       "myquickshell-pixel-color-copy", clipboardText
     ]
     pixelColorClipboardProcess.running = true
@@ -368,6 +416,11 @@ Singleton {
   }
 
   function start() {
+    const requestTime = Date.now()
+    if (requestTime - root.lastCaptureStartRequestAt < 600)
+      return
+    root.lastCaptureStartRequestAt = requestTime
+
     if (root.liveAnnotationActive) {
       if (root.phase === "annotate")
         root.requestLiveScreenshot()
@@ -375,8 +428,20 @@ Singleton {
         root.pendingLiveCapture = true
       return
     }
-    if (root.phase !== "idle")
+    if (root.phase !== "idle") {
+      if (root.phase === "select" || root.phase === "annotate"
+          || root.phase === "error") {
+        root.startNestedScreenshot()
+      } else if (root.phase === "preparing" || root.phase === "delaying") {
+        root.pendingNestedScreenshot = true
+      }
       return
+    }
+
+    root.beginCapture()
+  }
+
+  function beginCapture(skipDelay) {
     root.resultMessage = ""
     resultMessageTimer.stop()
     root.activeCaptureMode = SettingsData.screenshotMode === "display"
@@ -384,7 +449,7 @@ Singleton {
     const delay = Math.max(
       0, Math.min(60, Number(SettingsData.screenshotDelaySeconds) || 0)
     )
-    if (delay > 0) {
+    if (delay > 0 && skipDelay !== true) {
       root.phase = "delaying"
       root.message = qsTr("Capture starts in %1 seconds")
         .arg(delay)
@@ -393,6 +458,219 @@ Singleton {
       return
     }
     root.prepareCapture()
+  }
+
+  function startNestedScreenshot() {
+    if (root.phase !== "select" && root.phase !== "annotate"
+        && root.phase !== "error")
+      return false
+    if (root.textCopyCapturePending || screenshotTextProcess.running
+        || screenshotTextClipboardProcess.running
+        || screenshotTextCleanupProcess.running
+        || root.liveScreenshotSourceCapturePending
+        || root.liveScreenshotSourceRestoreAnimationPending
+        || root.liveScreenshotSourceZoomRestorePending) {
+      root.showResultMessage(qsTr(
+        "Wait for the current screenshot operation to finish before starting a debug capture."
+      ))
+      return false
+    }
+    if (root.debugScreenshotFramePending)
+      return false
+    const screen = root.selectedScreen || Quickshell.screens[0]
+    if (!screen) {
+      root.showResultMessage(qsTr(
+      "No display is available for the debug screenshot."
+      ))
+      return false
+    }
+
+    root.debugScreenshotFrameSequence++
+    root.debugScreenshotFramePath = String(StandardPaths.writableLocation(
+      StandardPaths.TempLocation
+    )).replace(/^file:\/\//, "") + "/myquickshell-debug-screenshot-"
+      + Date.now() + "-" + root.debugScreenshotFrameSequence + ".png"
+    root.debugScreenshotFramePending = true
+    root.nestedScreenshotFrameRequested(
+      String(screen.name), root.debugScreenshotFramePath
+    )
+    return true
+  }
+
+  function isNestedScreenshotFramePending(path) {
+    return root.debugScreenshotFramePending
+      && root.debugScreenshotFramePath === path
+  }
+
+  function completeNestedScreenshotFrame(
+    path, screenName, succeeded, errorMessage
+  ) {
+    if (!root.isNestedScreenshotFramePending(path))
+      return
+    root.debugScreenshotFramePending = false
+    root.debugScreenshotFramePath = ""
+    const screen = Quickshell.screens.find(function(candidate) {
+      return String(candidate.name) === String(screenName)
+    })
+    if (!succeeded || !screen) {
+      root.queueLiveScreenshotSourceCleanup(path)
+      root.showResultMessage(errorMessage || qsTr(
+      "Could not capture the screenshot editor for debugging."
+      ))
+      return
+    }
+
+    const sessions = root.screenshotSessionStack.slice()
+    sessions.push(root.snapshotScreenshotSession())
+    root.screenshotSessionStack = sessions
+    root.screenshotSessionSuspended()
+
+    root.captureFromLive = false
+    root.captureLiveScreenName = ""
+    root.captureLiveAnnotations = []
+    root.captureLiveSourcePath = path
+    root.captureLiveSourceScreenName = String(screen.name)
+    root.captureIsDebugScreenshot = true
+    root.liveScreenshotSourceCapturePending = false
+    root.liveScreenshotSourceScreenName = ""
+    root.liveScreenshotSourceZoomRestorePending = false
+    root.liveScreenshotSourceRestoreAnimationPending = false
+    root.zoomExportApplied = false
+    root.zoomExportBaseState = null
+    root.screenshotOcrWords = []
+    root.screenshotOcrTextLayerVisible = false
+    root.screenshotOcrSelectionStart = -1
+    root.screenshotOcrSelectionEnd = -1
+    root.screenshotOcrWordsMappingVersion = 0
+    root.screenshotOcrRegionX = 0
+    root.screenshotOcrRegionY = 0
+    root.screenshotOcrRegionWidth = 0
+    root.screenshotOcrRegionHeight = 0
+    root.screenshotOcrAction = "copy"
+    root.beginCapture(true)
+  }
+
+  function snapshotScreenshotSession() {
+    const keys = [
+      "phase", "message", "liveAnnotationActive", "passthroughEnabled",
+      "presenterMode", "freezeFrame", "liveScreenName", "liveAnnotations",
+      "liveCaptureSourceSize", "captureFromLive", "captureLiveScreenName",
+      "captureLiveAnnotations", "captureLiveSourcePath",
+      "captureLiveSourceScreenName", "captureIsDebugScreenshot",
+      "suspendedLiveAnnotationState",
+      "liveScreenshotSourceCapturePending", "liveScreenshotSourceScreenName",
+      "liveScreenshotSourceZoomRestorePending",
+      "liveScreenshotSourceRestoreAnimationPending", "clickHighlightVisible",
+      "clickHighlightX", "clickHighlightY", "magnifierEnabled",
+      "readyScreenNames", "selectedScreen", "cropGrabber", "captureScaleX",
+      "captureScaleY", "zoomViewport", "zoomExportMode", "zoomExportApplied",
+      "zoomExportBaseState", "activeCaptureMode", "annotationTool",
+      "eraserMode", "pixelateMode", "annotationColor",
+      "annotationWidth", "shapeKind",
+      "shapeStyle", "polygonSides", "annotations", "nextCircleCount",
+      "currentAnnotation", "annotationHistory", "annotationHistoryIndex",
+      "activeAnnotationIndex", "selectedAnnotationIndexes",
+      "annotationSelectionAnchorIndex", "annotationEditIndex",
+      "annotationEditOriginal", "annotationIsNew", "annotationMoveIndexes",
+      "annotationMoveX", "annotationMoveY", "annotationMoveChanged",
+      "annotationMarqueeActive", "annotationMarqueeBase",
+      "annotationMarqueeStartX", "annotationMarqueeStartY",
+      "annotationMarqueeEndX", "annotationMarqueeEndY",
+      "selectionGesture", "selectionHandle", "selectionGestureX",
+      "selectionGestureY", "selectionGestureLeft", "selectionGestureTop",
+      "selectionGestureRight", "selectionGestureBottom", "lastSelection",
+      "saveReturnPhase", "selectionDragging", "selectionStartX",
+      "selectionStartY", "selectionEndX", "selectionEndY", "outputPath",
+      "webpSourcePath", "webpEncodeSucceeded", "avifSourcePath",
+      "avifEncodeSucceeded", "copyOnly", "copyAfterSave",
+      "textCopyReturnPhase", "screenshotOcrWords",
+      "screenshotOcrTextLayerVisible", "screenshotOcrSelectionStart",
+      "screenshotOcrSelectionEnd", "screenshotOcrWordsMappingVersion",
+      "screenshotOcrRegionX",
+      "screenshotOcrRegionY", "screenshotOcrRegionWidth",
+      "screenshotOcrRegionHeight", "screenshotOcrImageWidth",
+      "screenshotOcrImageHeight", "screenshotOcrAction",
+      "screenshotOcrPendingStart"
+    ]
+    const state = {}
+    for (const key of keys)
+      state[key] = root[key]
+    state.liveAnnotations = root.copyAnnotations(state.liveAnnotations)
+    state.captureLiveAnnotations =
+      root.copyAnnotations(state.captureLiveAnnotations)
+    state.annotations = root.copyAnnotations(state.annotations)
+    state.currentAnnotation = state.currentAnnotation
+      ? root.copyAnnotations([state.currentAnnotation])[0] : null
+    state.annotationHistory = state.annotationHistory.map(function(frame) {
+      return root.copyAnnotations(frame)
+    })
+    state.annotationEditOriginal = state.annotationEditOriginal
+      ? root.copyAnnotations([state.annotationEditOriginal])[0] : null
+    state.selectedAnnotationIndexes =
+      state.selectedAnnotationIndexes.slice()
+    state.annotationMoveIndexes = state.annotationMoveIndexes.slice()
+    state.annotationMarqueeBase = state.annotationMarqueeBase.slice()
+    state.readyScreenNames = state.readyScreenNames.slice()
+    state.lastSelection = state.lastSelection
+      ? Object.assign({}, state.lastSelection) : null
+    state.zoomExportBaseState = state.zoomExportBaseState
+      ? Object.assign({}, state.zoomExportBaseState) : null
+    state.screenshotOcrWords = state.screenshotOcrWords.map(function(word) {
+      return Object.assign({}, word)
+    })
+    return state
+  }
+
+  function restoreScreenshotSession(state) {
+    const keys = Object.keys(state)
+    for (const key of keys) {
+      if (key !== "phase")
+        root[key] = state[key]
+    }
+    root.liveAnnotations = root.copyAnnotations(state.liveAnnotations)
+    root.captureLiveAnnotations =
+      root.copyAnnotations(state.captureLiveAnnotations)
+    root.annotations = root.copyAnnotations(state.annotations)
+    root.currentAnnotation = state.currentAnnotation
+      ? root.copyAnnotations([state.currentAnnotation])[0] : null
+    root.annotationHistory = state.annotationHistory.map(function(frame) {
+      return root.copyAnnotations(frame)
+    })
+    root.annotationEditOriginal = state.annotationEditOriginal
+      ? root.copyAnnotations([state.annotationEditOriginal])[0] : null
+    root.selectedAnnotationIndexes =
+      state.selectedAnnotationIndexes.slice()
+    root.annotationMoveIndexes = state.annotationMoveIndexes.slice()
+    root.annotationMarqueeBase = state.annotationMarqueeBase.slice()
+    root.readyScreenNames = state.readyScreenNames.slice()
+    root.lastSelection = state.lastSelection
+      ? Object.assign({}, state.lastSelection) : null
+    root.zoomExportBaseState = state.zoomExportBaseState
+      ? Object.assign({}, state.zoomExportBaseState) : null
+    root.screenshotOcrWords = state.screenshotOcrWords.map(function(word) {
+      return Object.assign({}, word)
+    })
+    root.phase = state.phase
+    if (root.screenshotOcrPendingStart)
+      Qt.callLater(root.resumePendingScreenshotOcr)
+    if (SettingsData.screenshotRememberRegion
+        && !SettingsData.set(
+          "screenshotLastRegion", root.lastSelection || {}
+        ))
+      console.warn("ScreenshotService: could not restore the remembered capture region.")
+  }
+
+  function resumeScreenshotSession() {
+    if (root.screenshotSessionStack.length === 0)
+      return false
+    const sessions = root.screenshotSessionStack.slice()
+    const state = sessions.pop()
+    root.resumeScreenshotAfterCopy = false
+    root.resetCapture()
+    root.screenshotSessionStack = sessions
+    root.restoreScreenshotSession(state)
+    root.screenshotSessionResumed()
+    return true
   }
 
   function prepareCapture() {
@@ -409,10 +687,6 @@ Singleton {
     root.selectionEndX = 0
     root.selectionEndY = 0
     root.outputPath = ""
-    root.webpSourcePath = ""
-    root.webpEncodeSucceeded = false
-    root.avifSourcePath = ""
-    root.avifEncodeSucceeded = false
     root.copyOnly = false
     root.copyAfterSave = false
     root.annotations = []
@@ -481,6 +755,7 @@ Singleton {
       ? "display" : "region"
     root.captureLiveSourcePath = path
     root.captureLiveSourceScreenName = String(screenName)
+    root.captureIsDebugScreenshot = false
     if (!includesUi) {
       root.captureFromLive = true
       root.captureLiveScreenName = state.liveScreenName
@@ -675,6 +950,7 @@ Singleton {
     const path = root.captureLiveSourcePath
     root.captureLiveSourcePath = ""
     root.captureLiveSourceScreenName = ""
+    root.captureIsDebugScreenshot = false
     root.queueLiveScreenshotSourceCleanup(path)
   }
 
@@ -798,10 +1074,7 @@ Singleton {
         return
       root.selectedScreen = screen
       root.cropGrabber = viewport
-      root.captureScaleX = sourceSize.width > 0
-        ? sourceSize.width / screen.width : 1
-      root.captureScaleY = sourceSize.height > 0
-        ? sourceSize.height / screen.height : 1
+      root.updateCaptureScale(viewport, sourceSize, screen)
       root.liveCaptureSourceSize = sourceSize
       root.selectionStartX = 0
       root.selectionStartY = 0
@@ -824,10 +1097,7 @@ Singleton {
         && Number(root.lastSelection.height) >= 2) {
       root.selectedScreen = screen
       root.cropGrabber = viewport
-      root.captureScaleX = sourceSize.width > 0
-        ? sourceSize.width / screen.width : 1
-      root.captureScaleY = sourceSize.height > 0
-        ? sourceSize.height / screen.height : 1
+      root.updateCaptureScale(viewport, sourceSize, screen)
       root.selectionStartX = Math.max(0, Math.min(
         screen.width, root.lastSelection.x
       ))
@@ -853,6 +1123,21 @@ Singleton {
     root.message = root.activeCaptureMode === "display"
       ? qsTr("Click a display to capture its full screen")
       : qsTr("Drag region or Enter edits full frame")
+    if (root.pendingNestedScreenshot) {
+      root.pendingNestedScreenshot = false
+      Qt.callLater(root.startNestedScreenshot)
+    }
+  }
+
+  function updateCaptureScale(viewport, sourceSize, screen) {
+    const viewportWidth = Number(viewport && viewport.width)
+    const viewportHeight = Number(viewport && viewport.height)
+    const logicalWidth = viewportWidth > 0 ? viewportWidth : Number(screen.width)
+    const logicalHeight = viewportHeight > 0 ? viewportHeight : Number(screen.height)
+    root.captureScaleX = sourceSize.width > 0 && logicalWidth > 0
+      ? sourceSize.width / logicalWidth : 1
+    root.captureScaleY = sourceSize.height > 0 && logicalHeight > 0
+      ? sourceSize.height / logicalHeight : 1
   }
 
   function beginSelection(screen, x, y, viewport, sourceSize) {
@@ -863,10 +1148,7 @@ Singleton {
     const previousScreen = root.selectedScreen
     root.selectedScreen = screen
     root.cropGrabber = viewport
-    root.captureScaleX = sourceSize.width > 0
-      ? sourceSize.width / screen.width : 1
-    root.captureScaleY = sourceSize.height > 0
-      ? sourceSize.height / screen.height : 1
+    root.updateCaptureScale(viewport, sourceSize, screen)
     if (root.activeCaptureMode === "display") {
       root.selectionStartX = 0
       root.selectionStartY = 0
@@ -907,10 +1189,7 @@ Singleton {
       return false
     root.selectedScreen = screen
     root.cropGrabber = viewport
-    root.captureScaleX = sourceSize.width > 0
-      ? sourceSize.width / screen.width : 1
-    root.captureScaleY = sourceSize.height > 0
-      ? sourceSize.height / screen.height : 1
+    root.updateCaptureScale(viewport, sourceSize, screen)
     root.selectionStartX = 0
     root.selectionStartY = 0
     root.selectionEndX = screen.width
@@ -1038,6 +1317,35 @@ Singleton {
     root.captureScaleY = state.scaleY
   }
 
+  function saveProcessBusy() {
+    return root.activeSaveOperation !== 0 || mkdirProcess.running
+      || webpProcess.running || webpCleanupProcess.running
+      || avifProcess.running || avifCleanupProcess.running
+  }
+
+  function beginSaveOperation() {
+    root.saveOperationSequence++
+    root.activeSaveOperation = root.saveOperationSequence
+    return root.activeSaveOperation
+  }
+
+  function isSaveOperationActive(operationId) {
+    return operationId !== 0
+      && operationId === root.activeSaveOperation
+      && root.phase === "saving"
+  }
+
+  function failSaveOperation(operationId, message) {
+    if (!root.isSaveOperationActive(operationId))
+      return
+    root.restoreZoomExportBaseState()
+    root.copyOnly = false
+    root.copyAfterSave = false
+    root.activeSaveOperation = 0
+    root.message = message
+    root.phase = root.saveReturnPhase
+  }
+
   function applyZoomedExport() {
     if (root.zoomExportApplied)
       return true
@@ -1108,8 +1416,10 @@ Singleton {
     if ((root.phase !== "select" && root.phase !== "annotate")
         || !root.hasSelection || !root.cropGrabber)
       return
-    if (mkdirProcess.running)
+    if (root.saveProcessBusy()) {
+      root.message = qsTr("Another screenshot save is still finishing.")
       return
+    }
     if (!root.applyZoomedExport())
       return
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
@@ -1123,6 +1433,7 @@ Singleton {
     root.copyAfterSave = copyToClipboard === true
     root.phase = "saving"
     root.message = qsTr("Saving screenshot…")
+    root.mkdirSaveOperation = root.beginSaveOperation()
     mkdirProcess.command = ["mkdir", "-p", root.directoryForPath(root.outputPath)]
     mkdirProcess.running = true
   }
@@ -1131,8 +1442,10 @@ Singleton {
     if ((root.phase !== "select" && root.phase !== "annotate")
         || !root.hasSelection || !root.cropGrabber || !path)
       return
-    if (mkdirProcess.running)
+    if (root.saveProcessBusy()) {
+      root.message = qsTr("Another screenshot save is still finishing.")
       return
+    }
     if (!root.applyZoomedExport())
       return
     const isJpegPath = /\.jpe?g$/i.test(String(path))
@@ -1145,6 +1458,7 @@ Singleton {
     root.message = isJpegPath
       ? qsTr("JPEG is not supported; saving as PNG…")
       : qsTr("Saving screenshot…")
+    root.mkdirSaveOperation = root.beginSaveOperation()
     mkdirProcess.command = [
       "mkdir", "-p", root.directoryForPath(root.outputPath)
     ]
@@ -1154,12 +1468,14 @@ Singleton {
   function copyScreenshot() {
     if ((root.phase !== "select" && root.phase !== "annotate")
         || !root.hasSelection || !root.cropGrabber || copyProcess.running
-        || copyCleanupProcess.running)
+        || copyCleanupProcess.running || root.saveProcessBusy())
       return
     if (!root.applyZoomedExport())
       return
     root.copySequence++
     root.copyOnly = true
+    root.resumeScreenshotAfterCopy =
+      root.screenshotSessionStack.length > 0
     root.copyAfterSave = false
     root.outputPath = String(StandardPaths.writableLocation(
       StandardPaths.TempLocation
@@ -1168,10 +1484,52 @@ Singleton {
     root.saveReturnPhase = root.phase
     root.phase = "saving"
     root.message = qsTr("Preparing screenshot for clipboard…")
-    Qt.callLater(root.saveCapturedImage)
+    const operationId = root.beginSaveOperation()
+    Qt.callLater(function() {
+      root.saveCapturedImage(operationId)
+    })
   }
 
   function copyScreenshotText() {
+    root.screenshotOcrAction = "copy"
+    root.screenshotOcrTextLayerVisible = false
+    root.screenshotOcrSelectionStart = -1
+    root.screenshotOcrSelectionEnd = -1
+    root.startScreenshotOcr()
+  }
+
+  function toggleScreenshotOcrTextLayer() {
+    if (root.screenshotOcrTextLayerVisible
+        && root.screenshotOcrWordsMappingVersion
+          === root.screenshotOcrMappingVersion
+        && root.screenshotOcrRegionMatchesSelection()) {
+      root.screenshotOcrTextLayerVisible = false
+      root.screenshotOcrSelectionStart = -1
+      root.screenshotOcrSelectionEnd = -1
+      return
+    }
+    root.screenshotOcrTextLayerVisible = false
+    if (root.screenshotOcrWords.length > 0
+        && root.screenshotOcrWordsMappingVersion
+          === root.screenshotOcrMappingVersion
+        && root.screenshotOcrRegionMatchesSelection()) {
+      root.screenshotOcrTextLayerVisible = true
+      return
+    }
+    root.screenshotOcrWords = []
+    root.screenshotOcrWordsMappingVersion = 0
+    root.screenshotOcrAction = "layer"
+    root.startScreenshotOcr()
+  }
+
+  function screenshotOcrRegionMatchesSelection() {
+    return root.screenshotOcrRegionX === root.selectionX
+      && root.screenshotOcrRegionY === root.selectionY
+      && root.screenshotOcrRegionWidth === root.selectionWidth
+      && root.screenshotOcrRegionHeight === root.selectionHeight
+  }
+
+  function startScreenshotOcr() {
     if ((root.phase !== "select" && root.phase !== "annotate")
         || !root.hasSelection || !root.cropGrabber
         || root.textCopyCapturePending
@@ -1180,6 +1538,39 @@ Singleton {
         || screenshotTextCleanupProcess.running)
       return
 
+    const languageExpression = String(
+      SettingsData.screenshotOcrLanguages || "eng"
+    ).trim()
+    if (!/^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$/.test(languageExpression)) {
+      root.showResultMessage(qsTr(
+        "OCR languages must be codes joined with +, such as eng+spa."
+      ))
+      return
+    }
+    if (!root.ocrLanguagesLoaded) {
+      root.screenshotOcrPendingStart = true
+      if (!tesseractLanguageProcess.running)
+        tesseractLanguageProcess.running = true
+      root.showResultMessage(qsTr("Checking installed OCR languages…"))
+      return
+    }
+    if (root.ocrLanguagesLoaded && root.ocrLanguageLoadError !== "") {
+      root.showResultMessage(qsTr(
+        "Could not read installed Tesseract languages."
+      ))
+      return
+    }
+    const missingLanguages = root.missingOcrLanguages(languageExpression)
+    if (missingLanguages && missingLanguages.length > 0) {
+      root.showResultMessage(qsTr(
+        "OCR language data is not installed: %1. Install it from screenshot settings."
+      ).arg(missingLanguages.join(", ")))
+      return
+    }
+
+    root.screenshotOcrWords = []
+    root.screenshotOcrWordsMappingVersion = 0
+    root.screenshotOcrTextLayerVisible = false
     root.textCopySequence++
     const captureSequence = root.textCopySequence
     root.textCopyImagePath = String(StandardPaths.writableLocation(
@@ -1187,9 +1578,155 @@ Singleton {
     )).replace(/^file:\/\//, "") + "/myquickshell-screenshot-text-"
       + Date.now() + "-" + root.textCopySequence + ".png"
     root.textCopyReturnPhase = root.phase
+    root.screenshotOcrRegionX = root.selectionX
+    root.screenshotOcrRegionY = root.selectionY
+    root.screenshotOcrRegionWidth = root.selectionWidth
+    root.screenshotOcrRegionHeight = root.selectionHeight
+    root.screenshotOcrImageWidth = 0
+    root.screenshotOcrImageHeight = 0
     root.phase = "saving"
     root.textCopyCapturePending = true
     screenshotTextCaptureDelay.start()
+  }
+
+  function parseScreenshotOcrTsv(tsv) {
+    const words = []
+    const rows = String(tsv).split(/\r?\n/)
+    for (let rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+      const fields = rows[rowIndex].split("\t")
+      if (fields.length >= 10 && fields[0] === "1") {
+        const pageWidth = Number(fields[8])
+        const pageHeight = Number(fields[9])
+        if (Number.isFinite(pageWidth) && pageWidth > 0
+            && Number.isFinite(pageHeight) && pageHeight > 0) {
+          root.screenshotOcrImageWidth = Math.round(pageWidth)
+          root.screenshotOcrImageHeight = Math.round(pageHeight)
+        }
+        continue
+      }
+      if (fields.length < 12 || fields[0] !== "5")
+        continue
+      const text = fields.slice(11).join("\t").trim()
+      const left = Number(fields[6])
+      const top = Number(fields[7])
+      const width = Number(fields[8])
+      const height = Number(fields[9])
+      const confidence = Number(fields[10])
+      if (!text || !Number.isFinite(left) || !Number.isFinite(top)
+          || !Number.isFinite(width) || !Number.isFinite(height)
+          || !Number.isFinite(confidence) || confidence < 0
+          || width <= 0 || height <= 0)
+        continue
+      words.push({
+        text: text,
+        left: left,
+        top: top,
+        width: width,
+        height: height,
+        confidence: confidence,
+        line: [fields[1], fields[2], fields[3], fields[4]].join(":")
+      })
+    }
+    return words
+  }
+
+  function recognizedScreenshotText(words, firstIndex, lastIndex) {
+    const selected = []
+    for (let index = firstIndex; index <= lastIndex; index++) {
+      if (index >= 0 && index < words.length)
+        selected.push(words[index])
+    }
+    let text = ""
+    let previousLine = ""
+    for (const word of selected) {
+      text += text === "" ? "" : word.line === previousLine ? " " : "\n"
+      text += word.text
+      previousLine = word.line
+    }
+    return text
+  }
+
+  function copySelectedScreenshotOcrText() {
+    if (screenshotTextClipboardProcess.running) {
+      root.showResultMessage(qsTr("Text is already being copied."))
+      return false
+    }
+    if (!root.screenshotOcrRegionMatchesSelection()) {
+      root.screenshotOcrTextLayerVisible = false
+      root.showResultMessage(qsTr(
+        "The selected region changed. Run Select text again."
+      ))
+      return false
+    }
+    const start = root.screenshotOcrSelectionStart
+    const end = root.screenshotOcrSelectionEnd
+    if (!root.screenshotOcrTextLayerVisible
+        || start < 0 || end < 0 || start === end) {
+      root.showResultMessage(qsTr("Select recognized text first."))
+      return false
+    }
+    const recognizedText = root.recognizedScreenshotText(
+      root.screenshotOcrWords, 0, root.screenshotOcrWords.length - 1
+    )
+    root.textCopyClipboardText = recognizedText.slice(
+      Math.min(start, end), Math.max(start, end)
+    )
+    if (!root.textCopyClipboardText) {
+      root.showResultMessage(qsTr("Select recognized text first."))
+      return false
+    }
+    screenshotTextClipboardProcess.command = [
+      "sh", "-c",
+      "printf '%s' \"$1\" | wl-copy --type 'text/plain;charset=utf-8'",
+      "myquickshell-screenshot-text-copy",
+      root.textCopyClipboardText
+    ]
+    screenshotTextClipboardProcess.running = true
+    return true
+  }
+
+  function missingOcrLanguages(languageExpression) {
+    const expression = String(languageExpression || "").trim()
+    if (!/^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$/.test(expression))
+      return []
+    if (!root.ocrLanguagesLoaded || root.ocrLanguageLoadError !== "")
+      return null
+    return expression.split("+").filter(function(language) {
+      return root.ocrAvailableLanguages.indexOf(language) < 0
+    })
+  }
+
+  function resumePendingScreenshotOcr() {
+    if (!root.screenshotOcrPendingStart)
+      return
+    root.screenshotOcrPendingStart = false
+    Qt.callLater(root.startScreenshotOcr)
+  }
+
+  function installOcrLanguages(languageExpression) {
+    if (root.ocrLanguageInstallPending || !root.ocrLanguagesLoaded
+        || root.ocrLanguageLoadError !== "")
+      return false
+    const expression = String(languageExpression || "").trim()
+    if (!/^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$/.test(expression)) {
+      root.ocrLanguageInstallError = qsTr("Enter valid OCR language codes first.")
+      return false
+    }
+    const missing = root.missingOcrLanguages(expression)
+    if (missing.length === 0) {
+      root.ocrLanguageInstallError = qsTr("All selected language models are installed.")
+      return true
+    }
+
+    root.ocrLanguageInstallError = ""
+    root.ocrLanguageInstallPending = true
+    screenshotOcrLanguageInstallProcess.command = [
+      "pkexec", "pacman", "-S", "--needed"
+    ].concat(missing.map(function(language) {
+      return "tesseract-data-" + language
+    }))
+    screenshotOcrLanguageInstallProcess.running = true
+    return true
   }
 
   function captureScreenshotTextImage(captureSequence) {
@@ -1199,10 +1736,27 @@ Singleton {
 
     const grabber = root.cropGrabber
     const imagePath = root.textCopyImagePath
+    // grabToImage rasterizes targetSize at the window's device pixel ratio.
+    const grabScale = grabber && grabber.window
+      ? Number(grabber.window.devicePixelRatio) : 1
+    const devicePixelRatio = Number.isFinite(grabScale) && grabScale > 0
+      ? grabScale : 1
+    const targetPixelWidth = Math.max(1, Math.round(
+      root.screenshotOcrRegionWidth * root.captureScaleX
+    ))
+    const targetPixelHeight = Math.max(1, Math.round(
+      root.screenshotOcrRegionHeight * root.captureScaleY
+    ))
     const captureSize = Qt.size(
-      Math.max(1, Math.round(root.selectionWidth * root.captureScaleX)),
-      Math.max(1, Math.round(root.selectionHeight * root.captureScaleY))
+      Math.max(1, Math.round(targetPixelWidth / devicePixelRatio)),
+      Math.max(1, Math.round(targetPixelHeight / devicePixelRatio))
     )
+    root.screenshotOcrImageWidth = Math.max(1, Math.round(
+      captureSize.width * devicePixelRatio
+    ))
+    root.screenshotOcrImageHeight = Math.max(1, Math.round(
+      captureSize.height * devicePixelRatio
+    ))
     if (!grabber || !grabber.grabToImage(function(result) {
       if (captureSequence !== root.textCopySequence
           || !root.textCopyCapturePending)
@@ -1216,8 +1770,32 @@ Singleton {
         root.cleanupScreenshotTextImage()
         return
       }
+      const ocrLang = SettingsData.screenshotOcrLanguages || "eng"
+      const useRapidOcr = SettingsData.screenshotOcrUseVlm ? "1" : "0"
       screenshotTextProcess.command = [
-        "tesseract", imagePath, "stdout"
+        "sh", "-c",
+        "img=\"$1\"; lang=\"$2\"; use_rapid=\"$3\"; "
+        + "rapid_py=\"$HOME/.local/share/myquickshell/ocr-venv/bin/python\"; "
+        + "if [ \"$use_rapid\" = \"1\" ] && [ -x \"$rapid_py\" ]; then "
+        + "rapid_tsv=$(\"$rapid_py\" -c '"
+        + "import sys; from PIL import Image; from rapidocr_onnxruntime import RapidOCR; "
+        + "im=Image.open(sys.argv[1]); w,h=im.size; res,_=RapidOCR()(im); "
+        + "res and print(\"level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\"); "
+        + "res and print(f\"1\\t1\\t0\\t0\\t0\\t0\\t0\\t0\\t{w}\\t{h}\\t-1\\t\"); "
+        + "[print(f\"5\\t1\\t1\\t1\\t{i+1}\\t1\\t{int(min(p[0] for p in b))}\\t{int(min(p[1] for p in b))}\\t{max(1,int(max(p[0] for p in b)-min(p[0] for p in b)))}\\t{max(1,int(max(p[1] for p in b)-min(p[1] for p in b)))}\\t{int(c*100)}\\t{str(t).replace(chr(9),chr(32)).replace(chr(10),chr(32))}\") for i,(b,t,c) in enumerate(res) if str(t).strip()] if res else None"
+        + "' \"$img\" 2>/dev/null || true); "
+        + "if [ -n \"$rapid_tsv\" ]; then printf '%s\\n' \"$rapid_tsv\"; exit 0; fi; "
+        + "fi; "
+        + "if command -v magick >/dev/null 2>&1; then "
+        + "dark=$(magick \"$img\" -colorspace Gray -scale 64x64! -format \"%[fx:mean<0.5?1:0]\" info: 2>/dev/null || echo 0); "
+        + "if [ \"$dark\" = \"1\" ]; then "
+        + "magick \"$img\" -colorspace Gray -filter Triangle -resize 200% -negate \"$img\" 2>/dev/null || true; "
+        + "else "
+        + "magick \"$img\" -colorspace Gray -filter Triangle -resize 200% \"$img\" 2>/dev/null || true; "
+        + "fi; "
+        + "fi; "
+        + "exec tesseract \"$img\" stdout -l \"$lang\" --psm 11 tsv",
+        "sh", imagePath, ocrLang, useRapidOcr
       ]
       screenshotTextProcess.running = true
     }, captureSize)) {
@@ -1265,6 +1843,13 @@ Singleton {
     if (tool !== "select")
       root.setSelectedAnnotationIndexes([])
     root.annotationTool = tool
+  }
+
+  function setPixelateMode(mode) {
+    if (root.phase !== "annotate"
+        || ["standard", "secure"].indexOf(mode) < 0)
+      return
+    root.pixelateMode = mode
   }
 
   function setAnnotationColor(color) {
@@ -1776,6 +2361,8 @@ Singleton {
     const annotation = {
       tool: root.annotationTool,
       eraserMode: root.eraserMode,
+      pixelateMode: root.annotationTool === "pixelate"
+        ? root.pixelateMode : "standard",
       shapeKind: root.annotationTool === "shape" ? root.shapeKind : "rectangle",
       shapeStyle: root.annotationTool === "shape" ? root.shapeStyle : "outline",
       polygonSides: root.annotationTool === "shape" ? root.polygonSides : 5,
@@ -2038,21 +2625,35 @@ Singleton {
   }
 
   function resetCapture() {
+    if (root.debugScreenshotFramePending
+        && root.debugScreenshotFramePath !== "")
+      root.queueLiveScreenshotSourceCleanup(root.debugScreenshotFramePath)
+    root.debugScreenshotFramePending = false
+    root.debugScreenshotFramePath = ""
     liveScreenshotSourceZoomRestoreDelay.stop()
     root.liveScreenshotSourceRestoreAnimationPending = false
     root.restorePreservedLiveZoom(false)
     screenshotTextCaptureDelay.stop()
-    root.zoomExportApplied = false
-    root.zoomExportBaseState = null
+    root.restoreZoomExportBaseState()
+    root.activeSaveOperation = 0
+    root.copyOnly = false
+    root.copyAfterSave = false
     root.liveScreenshotSourceCapturePending = false
     root.liveScreenshotSourceScreenName = ""
     root.textCopySequence++
     root.textCopyCapturePending = false
+    root.screenshotOcrWords = []
+    root.screenshotOcrTextLayerVisible = false
+    root.screenshotOcrSelectionStart = -1
+    root.screenshotOcrSelectionEnd = -1
+    root.screenshotOcrWordsMappingVersion = 0
+    root.screenshotOcrRegionX = 0
+    root.screenshotOcrRegionY = 0
+    root.screenshotOcrRegionWidth = 0
+    root.screenshotOcrRegionHeight = 0
+    root.screenshotOcrPendingStart = false
     root.clearPixelSampleSource()
-    root.webpSourcePath = ""
-    root.webpEncodeSucceeded = false
-    root.avifSourcePath = ""
-    root.avifEncodeSucceeded = false
+    root.pendingNestedScreenshot = false
     root.currentAnnotation = null
     root.annotationEditIndex = -1
     root.annotationEditOriginal = null
@@ -2092,57 +2693,81 @@ Singleton {
     if (root.phase === "idle")
       return
     captureDelayTimer.stop()
+    if (root.activeSaveOperation !== 0) {
+      root.activeSaveOperation = 0
+      root.copyOnly = false
+      root.copyAfterSave = false
+      root.restoreZoomExportBaseState()
+    }
+    if (root.resumeScreenshotSession())
+      return
     root.resetCapture()
     if (root.suspendedLiveAnnotationState)
       root.restoreLiveAnnotationState(root.suspendedLiveAnnotationState)
   }
 
-  function saveCapturedImage() {
+  function saveCapturedImage(operationId) {
+    if (!root.isSaveOperationActive(operationId))
+      return
     const grabber = root.cropGrabber
+    const outputPath = root.outputPath
+    const copyOnly = root.copyOnly
+    const targetSize = Qt.size(
+      Math.max(1, Math.round(root.selectionWidth * root.captureScaleX)),
+      Math.max(1, Math.round(root.selectionHeight * root.captureScaleY))
+    )
     if (!grabber || !grabber.grabToImage(function(result) {
-      const isWebp = root.outputPath.toLowerCase().endsWith(".webp")
-      const isAvif = root.outputPath.toLowerCase().endsWith(".avif")
+      if (!root.isSaveOperationActive(operationId))
+        return
+      const isWebp = outputPath.toLowerCase().endsWith(".webp")
+      const isAvif = outputPath.toLowerCase().endsWith(".avif")
       const imagePath = isWebp || isAvif
-        ? root.outputPath + ".source.png" : root.outputPath
+        ? outputPath + ".source.png" : outputPath
       if (!result.saveToFile(imagePath)) {
-        root.message = qsTr("Could not write the screenshot file.")
-        root.phase = root.saveReturnPhase
-        if (root.copyOnly) {
+        root.failSaveOperation(
+          operationId, qsTr("Could not write the screenshot file.")
+        )
+        if (copyOnly) {
           copyCleanupProcess.command = ["rm", "-f", imagePath]
           copyCleanupProcess.running = true
         }
-        root.copyOnly = false
         console.warn("ScreenshotService: failed to save", imagePath)
         return
       }
 
-      if (root.copyOnly) {
+      root.restoreZoomExportBaseState()
+      if (copyOnly) {
+        root.activeSaveOperation = 0
         root.copyOnly = false
+        root.copyAfterSave = false
         root.phase = root.saveReturnPhase
         root.message = ""
         root.copyFileToClipboard(imagePath, true)
       } else if (isWebp) {
         root.webpSourcePath = imagePath
+        root.webpOutputPath = outputPath
+        root.webpSaveOperation = operationId
+        root.webpCleanupRemoveOutput = false
         webpProcess.command = [
-          "cwebp", "-lossless", "-z", "6", imagePath, "-o", root.outputPath
+          "cwebp", "-lossless", "-z", "6", imagePath, "-o", outputPath
         ]
         webpProcess.running = true
       } else if (isAvif) {
         root.avifSourcePath = imagePath
+        root.avifOutputPath = outputPath
+        root.avifSaveOperation = operationId
+        root.avifCleanupRemoveOutput = false
         avifProcess.command = [
-          "avifenc", "--lossless", imagePath, root.outputPath
+          "avifenc", "--lossless", imagePath, outputPath
         ]
         avifProcess.running = true
       } else {
-        root.finishCapturedFile(root.outputPath)
+        root.finishCapturedFile(outputPath)
       }
-    }, Qt.size(
-      Math.max(1, Math.round(root.selectionWidth * root.captureScaleX)),
-      Math.max(1, Math.round(root.selectionHeight * root.captureScaleY))
-    ))) {
-      root.message = qsTr("Could not capture the selected region.")
-      root.phase = root.saveReturnPhase
-      root.copyOnly = false
+    }, targetSize)) {
+      root.failSaveOperation(
+        operationId, qsTr("Could not capture the selected region.")
+      )
       console.warn("ScreenshotService: could not grab the selected region")
     }
   }
@@ -2178,9 +2803,27 @@ Singleton {
     copyProcess.running = true
   }
 
+  function resumeScreenshotAfterClipboardQueue() {
+    if (!root.resumeScreenshotAfterCopy || copyProcess.running
+        || copyCleanupProcess.running || root.clipboardQueue.length > 0)
+      return
+    root.resumeScreenshotAfterCopy = false
+    root.resumeScreenshotSession()
+  }
+
   function finishCapturedFile(savedPath) {
+    root.restoreZoomExportBaseState()
+    root.activeSaveOperation = 0
     const shouldCopy = root.copyAfterSave
     root.copyAfterSave = false
+    root.screenshotResultPath = savedPath
+    if (root.resumeScreenshotSession()) {
+      root.resultMessage = qsTr("Screenshot saved: %1").arg(savedPath)
+      resultMessageTimer.restart()
+      if (shouldCopy)
+        root.copyFileToClipboard(savedPath, false)
+      return
+    }
     root.resetCapture()
     root.resultMessage = qsTr("Screenshot saved: %1").arg(savedPath)
     resultMessageTimer.restart()
@@ -2188,6 +2831,42 @@ Singleton {
       root.restoreLiveAnnotationState(root.suspendedLiveAnnotationState)
     if (shouldCopy)
       root.copyFileToClipboard(savedPath, false)
+  }
+
+  function closeScreenshotResult() {
+    root.screenshotResultPath = ""
+  }
+
+  function copyScreenshotResult() {
+    if (root.screenshotResultPath)
+      root.copyFileToClipboard(root.screenshotResultPath, false)
+  }
+
+  function openScreenshotResult() {
+    root.runScreenshotResultAction(
+      "open", ["xdg-open", root.screenshotResultPath]
+    )
+  }
+
+  function revealScreenshotResult() {
+    root.runScreenshotResultAction(
+      "reveal", ["xdg-open", root.directoryForPath(root.screenshotResultPath)]
+    )
+  }
+
+  function trashScreenshotResult() {
+    root.runScreenshotResultAction(
+      "trash", ["gio", "trash", root.screenshotResultPath]
+    )
+  }
+
+  function runScreenshotResultAction(action, command) {
+    if (!root.screenshotResultPath || screenshotResultActionProcess.running)
+      return
+    root.screenshotResultAction = action
+    root.screenshotResultActionPath = root.screenshotResultPath
+    screenshotResultActionProcess.command = command
+    screenshotResultActionProcess.running = true
   }
 
   function pathFromUrl(url) {
@@ -2971,13 +3650,20 @@ Singleton {
     }
 
     onExited: function(exitCode) {
+      const operationId = root.mkdirSaveOperation
+      if (!root.isSaveOperationActive(operationId))
+        return
       if (exitCode !== 0) {
-        root.message = qsTr("Could not create the screenshot destination folder.")
-        root.phase = root.saveReturnPhase
+        root.failSaveOperation(
+          operationId,
+          qsTr("Could not create the screenshot destination folder.")
+        )
         console.warn("ScreenshotService:", mkdirError.text.trim())
         return
       }
-      Qt.callLater(root.saveCapturedImage)
+      Qt.callLater(function() {
+        root.saveCapturedImage(operationId)
+      })
     }
   }
 
@@ -2994,6 +3680,8 @@ Singleton {
       const copiedOnly = root.clipboardCopyOnly
       root.clipboardCopyOnly = false
       if (exitCode !== 0) {
+        if (copiedOnly)
+          root.resumeScreenshotAfterCopy = false
         root.resultMessage = copiedOnly
           ? qsTr("Could not copy the screenshot to the clipboard.")
           : qsTr("Screenshot saved, but clipboard copy failed.")
@@ -3010,7 +3698,39 @@ Singleton {
         root.copyTempPath = ""
       } else {
         root.startClipboardCopy()
+        root.resumeScreenshotAfterClipboardQueue()
       }
+    }
+  }
+
+  Process {
+    id: screenshotResultActionProcess
+    command: []
+
+    stderr: StdioCollector {
+      id: screenshotResultActionError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      const action = root.screenshotResultAction
+      const path = root.screenshotResultActionPath
+      root.screenshotResultAction = ""
+      root.screenshotResultActionPath = ""
+      if (exitCode !== 0) {
+        const detail = screenshotResultActionError.text.trim()
+        root.resultMessage = action === "trash"
+          ? qsTr("Could not move the screenshot to Trash.")
+          : action === "reveal"
+            ? qsTr("Could not show the screenshot in the file manager.")
+            : qsTr("Could not open the screenshot.")
+        console.warn("ScreenshotService: screenshot result action failed.",
+          action, detail)
+      } else if (action === "trash" && root.screenshotResultPath === path) {
+        root.screenshotResultPath = ""
+        root.resultMessage = qsTr("Screenshot moved to Trash.")
+      }
+      resultMessageTimer.restart()
     }
   }
 
@@ -3028,6 +3748,69 @@ Singleton {
         console.warn("ScreenshotService: could not remove temporary clipboard image",
           copyCleanupError.text.trim())
       root.startClipboardCopy()
+      root.resumeScreenshotAfterClipboardQueue()
+    }
+  }
+
+  Process {
+    id: tesseractLanguageProcess
+    command: ["tesseract", "--list-langs"]
+
+    stdout: StdioCollector {
+      id: tesseractLanguageOutput
+      waitForEnd: true
+    }
+
+    stderr: StdioCollector {
+      id: tesseractLanguageError
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      root.ocrLanguagesLoaded = true
+      if (exitCode !== 0) {
+        root.ocrAvailableLanguages = []
+        root.ocrLanguageLoadError = tesseractLanguageError.text.trim()
+        console.warn("ScreenshotService: could not list installed Tesseract languages.",
+          root.ocrLanguageLoadError)
+        root.resumePendingScreenshotOcr()
+        return
+      }
+
+      root.ocrLanguageLoadError = ""
+      root.ocrAvailableLanguages = tesseractLanguageOutput.text
+        .split(/\r?\n/)
+        .map(function(language) { return language.trim() })
+        .filter(function(language) {
+          return language !== ""
+            && !language.startsWith("List of available languages")
+        })
+      root.resumePendingScreenshotOcr()
+    }
+  }
+
+  Process {
+    id: screenshotOcrLanguageInstallProcess
+    command: []
+
+    stderr: StdioCollector {
+      id: screenshotOcrLanguageInstallErrorOutput
+      waitForEnd: true
+    }
+
+    onExited: function(exitCode) {
+      root.ocrLanguageInstallPending = false
+      if (exitCode !== 0) {
+        root.ocrLanguageInstallError = qsTr(
+          "Language model installation failed or was canceled."
+        )
+        console.warn("ScreenshotService: Tesseract language model installation failed.",
+          screenshotOcrLanguageInstallErrorOutput.text.trim())
+        return
+      }
+
+      root.ocrLanguageInstallError = ""
+      tesseractLanguageProcess.running = true
     }
   }
 
@@ -3047,21 +3830,44 @@ Singleton {
 
     onExited: function(exitCode) {
       if (exitCode !== 0) {
-        root.resultMessage = qsTr("Text recognition failed. Check that Tesseract OCR is installed.")
-        console.warn("ScreenshotService: Tesseract OCR failed; install tesseract-ocr to copy screenshot text.",
+        root.resultMessage = qsTr("Text recognition failed. Check Tesseract and the selected language models.")
+        console.warn("ScreenshotService: Tesseract OCR failed.",
           screenshotTextError.text.trim())
+      } else if (!root.screenshotOcrRegionMatchesSelection()) {
+        root.screenshotOcrWords = []
+        root.screenshotOcrWordsMappingVersion = 0
+        root.screenshotOcrTextLayerVisible = false
+        root.resultMessage = qsTr(
+          "The selected region changed during text recognition. Try again."
+        )
       } else {
-        root.textCopyClipboardText = screenshotTextOutput.text.trim()
-        if (root.textCopyClipboardText) {
+        root.screenshotOcrWords = root.parseScreenshotOcrTsv(
+          screenshotTextOutput.text
+        )
+        root.screenshotOcrWordsMappingVersion =
+          root.screenshotOcrWords.length > 0
+            ? root.screenshotOcrMappingVersion : 0
+        if (root.screenshotOcrWords.length === 0) {
+          root.resultMessage = qsTr("No text found in the screenshot.")
+        } else if (root.screenshotOcrAction === "layer") {
+          root.screenshotOcrSelectionStart = -1
+          root.screenshotOcrSelectionEnd = -1
+          root.screenshotOcrTextLayerVisible = true
+          root.resultMessage = qsTr(
+            "Drag across highlighted text to select it. Ctrl+C copies the selection."
+          )
+        } else {
+          root.textCopyClipboardText = root.recognizedScreenshotText(
+            root.screenshotOcrWords, 0,
+            root.screenshotOcrWords.length - 1
+          )
           screenshotTextClipboardProcess.command = [
             "sh", "-c",
-            "printf '%s' \"$1\" | wl-copy --type text/plain;charset=utf-8",
+            "printf '%s' \"$1\" | wl-copy --type 'text/plain;charset=utf-8'",
             "myquickshell-screenshot-text-copy",
             root.textCopyClipboardText
           ]
           screenshotTextClipboardProcess.running = true
-        } else {
-          root.resultMessage = qsTr("No text found in the screenshot.")
         }
       }
       resultMessageTimer.restart()
@@ -3151,6 +3957,11 @@ Singleton {
     id: pixelPrepareProcess
     command: []
 
+    stdout: StdioCollector {
+      id: pixelPrepareOutput
+      waitForEnd: true
+    }
+
     stderr: StdioCollector {
       id: pixelPrepareError
       waitForEnd: true
@@ -3158,7 +3969,28 @@ Singleton {
 
     onExited: function(exitCode) {
       const sourcePath = root.pixelSampleSourcePath
-      if (exitCode === 0 && sourcePath !== "") {
+      const dimensions = pixelPrepareOutput.text.trim()
+        .split(/\s+/).map(Number)
+      const width = dimensions.length === 2 ? dimensions[0] : 0
+      const height = dimensions.length === 2 ? dimensions[1] : 0
+      if (exitCode === 0 && sourcePath !== ""
+          && Number.isInteger(width) && width > 0
+          && Number.isInteger(height) && height > 0) {
+        const previousWidth = root.pixelSampleSourceWidth
+        const previousHeight = root.pixelSampleSourceHeight
+        if (root.pendingPixelCopy && previousWidth > 0
+            && previousHeight > 0) {
+          root.pendingPixelCopy = {
+            x: Math.min(width - 1, Math.floor(
+              (root.pendingPixelCopy.x + 0.5) * width / previousWidth
+            )),
+            y: Math.min(height - 1, Math.floor(
+              (root.pendingPixelCopy.y + 0.5) * height / previousHeight
+            ))
+          }
+        }
+        root.pixelSampleSourceWidth = width
+        root.pixelSampleSourceHeight = height
         root.pixelSampleSourcePath = ""
         root.pixelSampleSourceReady = true
         root.queuePixelSampleCleanup(sourcePath)
@@ -3168,12 +4000,14 @@ Singleton {
             root.pendingPixelCopy.x, root.pendingPixelCopy.y
           )
         root.pixelColorSampled()
-      } else if (exitCode !== 0 && sourcePath !== "") {
-        root.pixelColorError = qsTr("Install ImageMagick to read pixel colors.")
+      } else if (sourcePath !== "") {
+        root.pixelColorError = exitCode === 0
+        ? qsTr("Could not determine pixel sample image size.")
+        : qsTr("Install ImageMagick to read pixel colors.")
         if (root.pendingPixelCopy)
           root.pendingPixelCopy = null
-        console.warn("ScreenshotService: ImageMagick could not prepare pixel sampling; install ImageMagick's magick command.",
-          pixelPrepareError.text.trim())
+        console.warn("ScreenshotService: ImageMagick could not prepare pixel sampling.",
+        pixelPrepareOutput.text.trim(), pixelPrepareError.text.trim())
         root.clearPixelSampleSource()
       }
       root.startPixelSampleCleanup()
@@ -3295,7 +4129,11 @@ Singleton {
 
     onExited: function(exitCode) {
       root.webpEncodeSucceeded = exitCode === 0
-      webpCleanupProcess.command = ["rm", "-f", root.webpSourcePath]
+      root.webpCleanupRemoveOutput = exitCode !== 0
+        || !root.isSaveOperationActive(root.webpSaveOperation)
+      webpCleanupProcess.command = root.webpCleanupRemoveOutput
+        ? ["rm", "-f", root.webpSourcePath, root.webpOutputPath]
+        : ["rm", "-f", root.webpSourcePath]
       webpCleanupProcess.running = true
     }
   }
@@ -3310,20 +4148,42 @@ Singleton {
     }
 
     onExited: function(exitCode) {
-      if (!root.webpEncodeSucceeded) {
-        root.message = qsTr("WebP encoding failed. Check that cwebp is installed.")
-        root.phase = root.saveReturnPhase
-        console.warn("ScreenshotService: cwebp failed to encode",
-          root.outputPath, webpError.text.trim())
-        if (exitCode !== 0)
-          console.warn("ScreenshotService: could not remove temporary WebP files",
-            webpCleanupError.text.trim())
+      const operationId = root.webpSaveOperation
+      const outputPath = root.webpOutputPath
+      const encodeSucceeded = root.webpEncodeSucceeded
+      const active = root.isSaveOperationActive(operationId)
+      if (!active && !root.webpCleanupRemoveOutput) {
+        root.webpCleanupRemoveOutput = true
+        webpCleanupProcess.command = ["rm", "-f", outputPath]
+        webpCleanupProcess.running = true
         return
+      }
+      if (!encodeSucceeded) {
+        if (active) {
+          root.failSaveOperation(
+            operationId,
+            qsTr("WebP encoding failed. Check that cwebp is installed.")
+          )
+          console.warn("ScreenshotService: cwebp failed to encode",
+            outputPath, webpError.text.trim())
+        }
       }
       if (exitCode !== 0)
         console.warn("ScreenshotService: could not remove temporary WebP source",
           webpCleanupError.text.trim())
-      root.finishCapturedFile(root.outputPath)
+      if (!active && root.activeSaveOperation === operationId) {
+        root.activeSaveOperation = 0
+        root.copyOnly = false
+        root.copyAfterSave = false
+        root.restoreZoomExportBaseState()
+      }
+      root.webpSourcePath = ""
+      root.webpOutputPath = ""
+      root.webpSaveOperation = 0
+      root.webpEncodeSucceeded = false
+      root.webpCleanupRemoveOutput = false
+      if (active && encodeSucceeded)
+        root.finishCapturedFile(outputPath)
     }
   }
 
@@ -3338,7 +4198,11 @@ Singleton {
 
     onExited: function(exitCode) {
       root.avifEncodeSucceeded = exitCode === 0
-      avifCleanupProcess.command = ["rm", "-f", root.avifSourcePath]
+      root.avifCleanupRemoveOutput = exitCode !== 0
+        || !root.isSaveOperationActive(root.avifSaveOperation)
+      avifCleanupProcess.command = root.avifCleanupRemoveOutput
+        ? ["rm", "-f", root.avifSourcePath, root.avifOutputPath]
+        : ["rm", "-f", root.avifSourcePath]
       avifCleanupProcess.running = true
     }
   }
@@ -3353,20 +4217,42 @@ Singleton {
     }
 
     onExited: function(exitCode) {
-      if (!root.avifEncodeSucceeded) {
-        root.message = qsTr("AVIF encoding failed. Check that avifenc is installed.")
-        root.phase = root.saveReturnPhase
-        console.warn("ScreenshotService: avifenc failed to encode",
-          root.outputPath, avifError.text.trim())
-        if (exitCode !== 0)
-          console.warn("ScreenshotService: could not remove temporary AVIF files",
-            avifCleanupError.text.trim())
+      const operationId = root.avifSaveOperation
+      const outputPath = root.avifOutputPath
+      const encodeSucceeded = root.avifEncodeSucceeded
+      const active = root.isSaveOperationActive(operationId)
+      if (!active && !root.avifCleanupRemoveOutput) {
+        root.avifCleanupRemoveOutput = true
+        avifCleanupProcess.command = ["rm", "-f", outputPath]
+        avifCleanupProcess.running = true
         return
+      }
+      if (!encodeSucceeded) {
+        if (active) {
+          root.failSaveOperation(
+            operationId,
+            qsTr("AVIF encoding failed. Check that avifenc is installed.")
+          )
+          console.warn("ScreenshotService: avifenc failed to encode",
+            outputPath, avifError.text.trim())
+        }
       }
       if (exitCode !== 0)
         console.warn("ScreenshotService: could not remove temporary AVIF source",
           avifCleanupError.text.trim())
-      root.finishCapturedFile(root.outputPath)
+      if (!active && root.activeSaveOperation === operationId) {
+        root.activeSaveOperation = 0
+        root.copyOnly = false
+        root.copyAfterSave = false
+        root.restoreZoomExportBaseState()
+      }
+      root.avifSourcePath = ""
+      root.avifOutputPath = ""
+      root.avifSaveOperation = 0
+      root.avifEncodeSucceeded = false
+      root.avifCleanupRemoveOutput = false
+      if (active && encodeSucceeded)
+        root.finishCapturedFile(outputPath)
     }
   }
 
@@ -3430,6 +4316,7 @@ Singleton {
 
   Component.onCompleted: {
     root.lastSelection = SettingsData.screenshotLastRegion
+    tesseractLanguageProcess.running = true
     if (SettingsData._hasLoaded) {
       Qt.callLater(root.restoreConfiguredShortcut)
       Qt.callLater(root.restoreAuxiliaryShortcuts)

@@ -9,6 +9,7 @@ Item {
   required property var modelData
   required property int index
   required property Item sourceItem
+  property var sourcePixelSize: Qt.size(0, 0)
   property bool saving: false
   property real regionX: 0
   property real regionY: 0
@@ -31,6 +32,42 @@ Item {
     Math.max(0.05, Number(modelData.stretchX) || 1)
   readonly property real stretchY:
     Math.max(0.05, Number(modelData.stretchY) || 1)
+  readonly property real sourceScaleX: sourcePixelSize.width > 0
+    && sourceItem.width > 0
+    ? Math.max(1, sourcePixelSize.width / sourceItem.width) : 1
+  readonly property real sourceScaleY: sourcePixelSize.height > 0
+    && sourceItem.height > 0
+    ? Math.max(1, sourcePixelSize.height / sourceItem.height) : 1
+  readonly property rect advancedSourceRect: {
+    const secure = root.modelData.tool === "pixelate"
+      && root.modelData.pixelateMode === "secure"
+    const padX = secure ? 1 / root.sourceScaleX : 0
+    const padY = secure ? 1 / root.sourceScaleY : 0
+    const left = Math.max(0, root.regionLeft - padX)
+    const top = Math.max(0, root.regionTop - padY)
+    const right = Math.min(root.sourceItem.width,
+      root.regionLeft + root.regionWidth + padX)
+    const bottom = Math.min(root.sourceItem.height,
+      root.regionTop + root.regionHeight + padY)
+    return Qt.rect(left, top, Math.max(1 / root.sourceScaleX, right - left),
+      Math.max(1 / root.sourceScaleY, bottom - top))
+  }
+  readonly property size advancedSourceTextureSize: Qt.size(
+    Math.max(1, Math.ceil(advancedSourceRect.width * sourceScaleX)),
+    Math.max(1, Math.ceil(advancedSourceRect.height * sourceScaleY))
+  )
+  readonly property vector4d advancedSafeArea: {
+    const scaleX = root.advancedSourceTextureSize.width
+      / root.advancedSourceRect.width
+    const scaleY = root.advancedSourceTextureSize.height
+      / root.advancedSourceRect.height
+    return Qt.vector4d(
+      (root.regionLeft - root.advancedSourceRect.x) * scaleX,
+      (root.regionTop - root.advancedSourceRect.y) * scaleY,
+      root.regionWidth * scaleX,
+      root.regionHeight * scaleY
+    )
+  }
 
   x: bounds ? bounds.left - (saving ? regionX : 0) : 0
   y: bounds ? bounds.top - (saving ? regionY : 0) : 0
@@ -64,6 +101,7 @@ Item {
       anchors.fill: parent
       visible: root.modelData.tool !== "pixelate"
         && root.modelData.tool !== "blur"
+        && root.modelData.tool !== "invert"
         && root.modelData.tool !== "censor"
         && (root.modelData.tool !== "eraser"
           || root.modelData.eraserMode !== "pixels")
@@ -232,6 +270,7 @@ Item {
         context.globalAlpha = 1
         context.fillStyle = renderColor
         context.font = Theme.fontSizeMedium + "px \"" + Theme.fontFamily + "\""
+        context.textBaseline = "top"
         context.fillText(annotation.text || "", points[0].x, points[0].y)
       } else {
         for (let i = 1; i < points.length; i++)
@@ -242,8 +281,8 @@ Item {
       context.globalAlpha = 1
       if (annotation.tool === "arrow" && points.length > 1) {
         const end = points[points.length - 1]
-        const previous = points[points.length - 2]
-        const angle = Math.atan2(end.y - previous.y, end.x - previous.x)
+        const start = points[0]
+        const angle = Math.atan2(end.y - start.y, end.x - start.x)
         const headLength = 14
         context.beginPath()
         context.moveTo(end.x, end.y)
@@ -310,6 +349,60 @@ Item {
       onSourceRectChanged: refresh()
       onTextureSizeChanged: refresh()
       onVisibleChanged: refresh()
+    }
+
+    ShaderEffectSource {
+      id: advancedSource
+      x: root.regionLeft - (root.bounds ? root.bounds.left : 0)
+      y: root.regionTop - (root.bounds ? root.bounds.top : 0)
+      width: root.regionWidth
+      height: root.regionHeight
+      sourceItem: root.sourceItem
+      sourceRect: root.advancedSourceRect
+      textureSize: root.advancedSourceTextureSize
+      smooth: false
+      live: ScreenshotService.liveAnnotationActive
+        && !ScreenshotService.freezeFrame
+      visible: false
+
+      function refresh() {
+        if (root.modelData.tool === "invert"
+            || (root.modelData.tool === "pixelate"
+              && root.modelData.pixelateMode === "secure"))
+          scheduleUpdate()
+      }
+
+      Component.onCompleted: refresh()
+      onSourceRectChanged: refresh()
+      onTextureSizeChanged: refresh()
+      Connections {
+        target: root
+        function onModelDataChanged() {
+          advancedSource.refresh()
+        }
+      }
+    }
+
+    ShaderEffect {
+      x: root.regionLeft - (root.bounds ? root.bounds.left : 0)
+      y: root.regionTop - (root.bounds ? root.bounds.top : 0)
+      width: root.regionWidth
+      height: root.regionHeight
+      visible: (root.modelData.tool === "invert"
+        || (root.modelData.tool === "pixelate"
+          && root.modelData.pixelateMode === "secure"))
+        && root.regionWidth >= 2 && root.regionHeight >= 2
+      property var source: advancedSource
+      property real pixelCellSize: Math.max(
+        4, (Number(root.modelData.width) || 3) * 4
+      ) * Math.max(root.sourceScaleX, root.sourceScaleY)
+      property vector2d sourceSizePixels: Qt.vector2d(
+        root.advancedSourceTextureSize.width,
+        root.advancedSourceTextureSize.height
+      )
+      property vector4d safeArea: root.advancedSafeArea
+      property int effectMode: root.modelData.tool === "invert" ? 0 : 1
+      fragmentShader: Qt.resolvedUrl("ScreenshotAnnotation.frag.qsb")
     }
 
     Rectangle {

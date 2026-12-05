@@ -137,4 +137,9 @@ Item {
       }
     }
   }
+
+  Loader {
+    active: true
+    source: Qt.resolvedUrl("ScreenshotResultThumbnail.qml")
+  }
 }

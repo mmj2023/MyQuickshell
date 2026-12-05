@@ -19,6 +19,8 @@ BasePill {
   property bool pendingShowMagnifier: true
   property bool pendingMagnifierSquare: false
   property bool pendingShowPointer: true
+  property string pendingOcrLanguages: "eng"
+  property bool pendingOcrUseVlm: false
   property string settingsError: ""
 
   onClicked: ScreenshotService.start()
@@ -43,6 +45,8 @@ BasePill {
     root.pendingShowMagnifier = SettingsData.screenshotShowMagnifier
     root.pendingMagnifierSquare = SettingsData.screenshotMagnifierSquare
     root.pendingShowPointer = SettingsData.screenshotShowPointer
+    root.pendingOcrLanguages = SettingsData.screenshotOcrLanguages || "eng"
+    root.pendingOcrUseVlm = SettingsData.screenshotOcrUseVlm
     root.settingsError = ""
     if (!root.barWindow)
       return
@@ -63,6 +67,10 @@ BasePill {
     configPopup.visible = true
   }
 
+  function missingOcrLanguages() {
+    return ScreenshotService.missingOcrLanguages(root.pendingOcrLanguages)
+  }
+
   function saveConfiguration() {
     if (root.pendingDirectory.trim() === SettingsData.screenshotDirectory
         && root.pendingMode === SettingsData.screenshotMode
@@ -71,7 +79,10 @@ BasePill {
         && root.pendingRememberRegion === SettingsData.screenshotRememberRegion
         && root.pendingShowMagnifier === SettingsData.screenshotShowMagnifier
         && root.pendingMagnifierSquare === SettingsData.screenshotMagnifierSquare
-        && root.pendingShowPointer === SettingsData.screenshotShowPointer) {
+        && root.pendingShowPointer === SettingsData.screenshotShowPointer
+        && root.pendingOcrLanguages.trim()
+          === SettingsData.screenshotOcrLanguages
+        && root.pendingOcrUseVlm === SettingsData.screenshotOcrUseVlm) {
       root.settingsError = ""
       configPopup.visible = false
       return
@@ -86,7 +97,9 @@ BasePill {
         ? SettingsData.screenshotLastRegion : ({}),
       screenshotShowMagnifier: root.pendingShowMagnifier,
       screenshotMagnifierSquare: root.pendingMagnifierSquare,
-      screenshotShowPointer: root.pendingShowPointer
+      screenshotShowPointer: root.pendingShowPointer,
+      screenshotOcrLanguages: root.pendingOcrLanguages.trim(),
+      screenshotOcrUseVlm: root.pendingOcrUseVlm
     })) {
       root.settingsError = qsTr("Could not save screenshot settings.")
       return
@@ -120,9 +133,17 @@ BasePill {
     grabFocus: true
     color: "transparent"
     surfaceFormat.opaque: false
+    readonly property int maxPopupHeight: root.parentScreen
+      ? Math.max(240, root.parentScreen.height
+        - (root.barWindow ? root.barWindow.height : 0)
+        - Theme.spaceXS * 2 - Theme.spaceL)
+      : 600
     implicitWidth: Math.max(1, Math.min(360,
       (root.parentScreen ? root.parentScreen.width : 360) - Theme.spaceL * 2))
-    implicitHeight: configColumn.implicitHeight + Theme.spaceL * 2
+    implicitHeight: Math.min(
+      configColumn.implicitHeight + Theme.spaceL * 2,
+      maxPopupHeight
+    )
     onVisibleChanged: {
       if (!visible && ScreenshotService.shortcutCaptureActive)
         ScreenshotService.cancelShortcutCapture()
@@ -145,11 +166,18 @@ BasePill {
       border.width: 1
       border.color: Theme.withAlpha(Theme.outline, 0.35)
 
-      Column {
-        id: configColumn
+      Flickable {
         anchors.fill: parent
         anchors.margins: Theme.spaceL
-        spacing: Theme.spaceM
+        clip: true
+        contentWidth: width
+        contentHeight: configColumn.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+
+        Column {
+          id: configColumn
+          width: parent.width
+          spacing: Theme.spaceM
 
         Row {
           width: parent.width
@@ -753,6 +781,190 @@ BasePill {
           }
         }
 
+        Column {
+          width: parent.width
+          spacing: Theme.spaceXS
+
+          Rectangle {
+            width: parent.width
+            height: vlmToggleRow.implicitHeight + Theme.spaceS * 2
+            radius: Theme.hoverRadius
+            color: vlmToggleMouse.containsMouse
+              ? Theme.withAlpha(Theme.primary, 0.12) : "transparent"
+
+            Row {
+              id: vlmToggleRow
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Theme.spaceS
+              anchors.rightMargin: Theme.spaceS
+              spacing: Theme.spaceS
+
+              Rectangle {
+                width: 16
+                height: 16
+                radius: Theme.hoverRadius
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.pendingOcrUseVlm ? Theme.primary : "transparent"
+                border.width: 1.5
+                border.color: root.pendingOcrUseVlm
+                  ? Theme.primary : Theme.outline
+
+                Text {
+                  anchors.centerIn: parent
+                  text: "✓"
+                  visible: root.pendingOcrUseVlm
+                  color: Theme.primaryText
+                  font.pixelSize: 11
+                  font.bold: true
+                }
+              }
+
+              Column {
+                width: parent.width - 16 - Theme.spaceS
+                spacing: 2
+
+                Text {
+                  width: parent.width
+                  text: qsTr("Use RapidOCR for UI text")
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  width: parent.width
+                  text: qsTr("Better dark-mode & UI text detection (~/.local/share/myquickshell/ocr-venv); falls back to Tesseract.")
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 2
+                  wrapMode: Text.WordWrap
+                }
+              }
+            }
+
+            MouseArea {
+              id: vlmToggleMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: {
+                const enabled = !root.pendingOcrUseVlm
+                if (!SettingsData.setMany({
+                  screenshotOcrUseVlm: enabled
+                })) {
+                  root.settingsError = qsTr("Could not save screenshot settings.")
+                  return
+                }
+                root.pendingOcrUseVlm = enabled
+                root.settingsError = ""
+              }
+            }
+          }
+
+          Text {
+            text: qsTr("OCR languages")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+          }
+
+          Rectangle {
+            width: parent.width
+            height: Theme.spaceXL * 1.5
+            radius: Theme.hoverRadius
+            color: Theme.withAlpha(
+              Theme.surfaceContainerHigh, SettingsData.popupTransparency
+            )
+            border.width: 1
+            border.color: Theme.withAlpha(Theme.outlineVariant, 0.5)
+
+            TextInput {
+              anchors.fill: parent
+              anchors.leftMargin: Theme.spaceS
+              anchors.rightMargin: Theme.spaceS
+              text: root.pendingOcrLanguages
+              color: Theme.surfaceText
+              selectionColor: Theme.withAlpha(Theme.primary, 0.35)
+              selectedTextColor: Theme.surfaceText
+              font.family: Theme.monoFontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              verticalAlignment: TextInput.AlignVCenter
+              selectByMouse: true
+              clip: true
+              onTextEdited: root.pendingOcrLanguages = text
+            }
+          }
+
+          Text {
+            width: parent.width
+            text: ScreenshotService.ocrLanguagesLoaded
+              ? qsTr("Installed: %1").arg(
+                ScreenshotService.ocrAvailableLanguages.join(", ")
+              )
+              : ScreenshotService.ocrLanguageLoadError !== ""
+                ? qsTr("Could not read installed Tesseract languages.")
+                : qsTr("Checking installed Tesseract languages…")
+            color: ScreenshotService.ocrLanguageLoadError !== ""
+              ? Theme.error : Theme.widgetInactiveIconColor
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall - 1
+            wrapMode: Text.Wrap
+          }
+
+          Text {
+            width: parent.width
+            text: qsTr("Use + between codes, for example eng+spa. Recognition of emoji and Nerd Font icons depends on the OCR model and may be limited.")
+            color: Theme.widgetInactiveIconColor
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall - 1
+            wrapMode: Text.Wrap
+          }
+
+          Rectangle {
+            width: parent.width
+            height: Theme.spaceXL
+            visible: ScreenshotService.ocrLanguagesLoaded
+              && root.missingOcrLanguages().length > 0
+            radius: Theme.hoverRadius
+            color: Theme.primary
+            opacity: ScreenshotService.ocrLanguageInstallPending ? 0.55 : 1
+
+            Text {
+              anchors.fill: parent
+              text: ScreenshotService.ocrLanguageInstallPending
+                ? qsTr("Installing language models…")
+                : qsTr("Install selected language models")
+              color: Theme.primaryText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              font.weight: Font.DemiBold
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              enabled: !ScreenshotService.ocrLanguageInstallPending
+              hoverEnabled: true
+              onClicked: ScreenshotService.installOcrLanguages(
+                root.pendingOcrLanguages
+              )
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: ScreenshotService.ocrLanguageInstallError !== ""
+            text: ScreenshotService.ocrLanguageInstallError
+            color: Theme.error
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall - 1
+            wrapMode: Text.Wrap
+          }
+        }
+
         Text {
           width: parent.width
           visible: root.settingsError !== ""
@@ -818,6 +1030,7 @@ BasePill {
             }
           }
         }
+      }
       }
     }
   }

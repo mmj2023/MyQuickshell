@@ -83,6 +83,7 @@ PanelWindow {
   property bool toolbarShown: true
   property bool annotationListOpen: false
   property bool toolbarMessageTooltipOpen: false
+  property var suspendedScreenshotUiStates: []
   property bool colorPickerOpen: false
   property var nativeWindow: null
   property bool liveSourceCaptureScheduled: false
@@ -109,6 +110,9 @@ PanelWindow {
     ScreenshotService.phase === "annotate"
     && (ScreenshotService.annotationTool === "shape"
       || !!root.activeShapeAnnotation)
+  readonly property bool showPixelateOptions:
+    ScreenshotService.phase === "annotate"
+    && ScreenshotService.annotationTool === "pixelate"
   readonly property bool showEraserOptions:
     ScreenshotService.phase === "annotate"
     && ScreenshotService.annotationTool === "eraser"
@@ -341,6 +345,162 @@ PanelWindow {
       ScreenshotService.copyScreenshotText()
   }
 
+  function ocrCharacterWeight(character) {
+    const codepoint = character.codePointAt(0)
+    return codepoint >= 0x2e80
+      || (codepoint >= 0x1100 && codepoint <= 0x11ff) ? 1 : 0.5
+  }
+
+  function isOcrCombiningMark(codepoint) {
+    return (codepoint >= 0x0300 && codepoint <= 0x036f)
+      || (codepoint >= 0x1ab0 && codepoint <= 0x1aff)
+      || (codepoint >= 0x1dc0 && codepoint <= 0x1dff)
+      || (codepoint >= 0x20d0 && codepoint <= 0x20ff)
+      || (codepoint >= 0xfe20 && codepoint <= 0xfe2f)
+  }
+
+  function screenshotOcrTextLayout() {
+    const words = ScreenshotService.screenshotOcrWords
+    const layout = []
+    let textOffset = 0
+    for (let index = 0; index < words.length; index++) {
+      const word = words[index]
+      const line = word.line !== undefined ? String(word.line) : String(index)
+      if (index > 0)
+        textOffset++
+      const text = String(word.text)
+      const characters = Array.from(text)
+      const weights = characters.map(function(character) {
+        return root.isOcrCombiningMark(character.codePointAt(0))
+          ? 0 : root.ocrCharacterWeight(character)
+      })
+      const totalWeight = Math.max(
+        0.001, weights.reduce(function(total, weight) {
+          return total + weight
+        }, 0)
+      )
+      const left = word.left
+      const top = word.top
+      const width = word.width
+      const glyphs = []
+      let characterOffset = textOffset
+      let cursor = left
+      for (let characterIndex = 0;
+          characterIndex < characters.length; characterIndex++) {
+        const character = characters[characterIndex]
+        const codepoint = character.codePointAt(0)
+        const characterEnd = characterOffset + character.length
+        if (root.isOcrCombiningMark(codepoint) && glyphs.length > 0) {
+          glyphs[glyphs.length - 1].endOffset = characterEnd
+          characterOffset = characterEnd
+          continue
+        }
+        const next = cursor + width * weights[characterIndex] / totalWeight
+        glyphs.push({
+          startOffset: characterOffset,
+          endOffset: characterEnd,
+          left: cursor,
+          right: next
+        })
+        cursor = next
+        characterOffset = characterEnd
+      }
+      layout.push({
+        line: line,
+        startOffset: textOffset,
+        endOffset: characterOffset,
+        left: left,
+        top: top,
+        right: left + width,
+        bottom: top + word.height,
+        glyphs: glyphs
+      })
+      textOffset = characterOffset
+    }
+    return layout
+  }
+
+  function ocrTextPositionAt(x, y, nearest) {
+    const words = root.screenshotOcrTextLayout()
+    let closest = null
+    let closestDistance = Infinity
+    for (const word of words) {
+      if (x >= word.left && x <= word.right
+          && y >= word.top && y <= word.bottom) {
+        closest = word
+        break
+      }
+      const dx = x < word.left ? word.left - x
+        : x > word.right ? x - word.right : 0
+      const dy = y < word.top ? word.top - y
+        : y > word.bottom ? y - word.bottom : 0
+      const distance = dx * dx + dy * dy
+      if (distance < closestDistance) {
+        closest = word
+        closestDistance = distance
+      }
+    }
+    if (!closest || (!nearest
+        && !(x >= closest.left && x <= closest.right
+          && y >= closest.top && y <= closest.bottom)))
+      return -1
+    for (const glyph of closest.glyphs) {
+      if (x < (glyph.left + glyph.right) / 2)
+        return glyph.startOffset
+    }
+    return closest.endOffset
+  }
+
+  function beginOcrTextSelection(x, y) {
+    const offset = root.ocrTextPositionAt(x, y, false)
+    ScreenshotService.screenshotOcrSelectionStart = offset
+    ScreenshotService.screenshotOcrSelectionEnd = offset
+  }
+
+  function extendOcrTextSelection(x, y) {
+    const offset = root.ocrTextPositionAt(x, y, true)
+    if (offset >= 0)
+      ScreenshotService.screenshotOcrSelectionEnd = offset
+  }
+
+  function selectedOcrTextRuns() {
+    const first = Math.min(
+      ScreenshotService.screenshotOcrSelectionStart,
+      ScreenshotService.screenshotOcrSelectionEnd
+    )
+    const last = Math.max(
+      ScreenshotService.screenshotOcrSelectionStart,
+      ScreenshotService.screenshotOcrSelectionEnd
+    )
+    if (first < 0 || last < 0)
+      return []
+
+    const runs = []
+    let run = null
+    for (const word of root.screenshotOcrTextLayout()) {
+      for (const glyph of word.glyphs) {
+        if (glyph.endOffset <= first || glyph.startOffset >= last)
+          continue
+        if (!run || run.line !== word.line) {
+          run = {
+            line: word.line,
+            left: glyph.left,
+            top: word.top,
+            right: glyph.right,
+            bottom: word.bottom
+          }
+          runs.push(run)
+        } else {
+          run.left = Math.min(run.left, glyph.left)
+          run.top = Math.min(run.top, word.top)
+          run.right = Math.max(run.right, glyph.right)
+          run.bottom = Math.max(run.bottom, word.bottom)
+        }
+      }
+    }
+    return runs
+  }
+
   function saveCaptureFrame(copyToClipboard) {
     if (root.ensureCaptureFrame())
       ScreenshotService.confirm(copyToClipboard)
@@ -349,6 +509,41 @@ PanelWindow {
   function saveCaptureFrameAs(path) {
     if (root.ensureCaptureFrame())
       ScreenshotService.confirmSaveAs(path)
+  }
+
+  function captureNestedScreenshotFrame(path) {
+    if (!ScreenshotService.isNestedScreenshotFramePending(path))
+      return
+    if (root.zoomSnapshotPending) {
+      ScreenshotService.completeNestedScreenshotFrame(
+        path, String(root.targetScreen.name), false,
+        qsTr("Finish zooming before taking a debug screenshot.")
+      )
+      return
+    }
+
+    const sourceSize = root.captureSourceSize
+    const targetSize = Qt.size(
+      Math.max(1, Math.round(
+        Number(sourceSize.width) > 0 ? sourceSize.width : root.width
+      )),
+      Math.max(1, Math.round(
+        Number(sourceSize.height) > 0 ? sourceSize.height : root.height
+      ))
+    )
+    if (!overlay.grabToImage(function(result) {
+      if (!ScreenshotService.isNestedScreenshotFramePending(path))
+        return
+      const saved = result.saveToFile(path)
+      ScreenshotService.completeNestedScreenshotFrame(
+        path, String(root.targetScreen.name), saved
+      )
+    }, targetSize)) {
+      ScreenshotService.completeNestedScreenshotFrame(
+        path, String(root.targetScreen.name), false,
+        qsTr("Could not capture the visible screenshot editor.")
+      )
+    }
   }
 
   function captureLiveScreenshotSource() {
@@ -422,6 +617,22 @@ PanelWindow {
           colorHexInput.forceActiveFocus()
       })
   }
+
+  function updatePointerFromHover() {
+    if (!overlayHoverHandler.hovered)
+      return
+    const pointer = overlayHoverHandler.point.position
+    root.pointerInside = true
+    if (ScreenshotService.liveAnnotationActive) {
+      root.pointerX = pointer.x
+      root.pointerY = pointer.y
+      return
+    }
+    const canvasPoint = zoomCanvas.mapFromItem(overlay, pointer.x, pointer.y)
+    root.pointerX = canvasPoint.x
+    root.pointerY = canvasPoint.y
+  }
+
   function qtShortcutSequence(value) {
     const parts = String(value).split("+").map(function(part) {
       return part.trim()
@@ -442,7 +653,7 @@ PanelWindow {
   }
 
   function isLiveScreenshotShortcut(event) {
-    if (!root.liveThisScreen
+    if (event.isAutoRepeat || !root.liveThisScreen
         || (ScreenshotService.phase !== "annotate"
           && ScreenshotService.phase !== "preparing")
         || ScreenshotService.passthroughEnabled)
@@ -719,12 +930,16 @@ PanelWindow {
       marker: qsTr("Marker"),
       text: qsTr("Text"),
       pixelate: qsTr("Pixelate"),
+      invert: qsTr("Invert"),
       blur: qsTr("Blur"),
       censor: qsTr("Censor"),
       eraser: qsTr("Transparent erase"),
       circlecount: qsTr("Count")
     }
     let label = labels[annotation.tool] || qsTr("Annotation")
+    if (annotation.tool === "pixelate"
+        && annotation.pixelateMode === "secure")
+      label = qsTr("Secure pixelate")
     if (annotation.tool === "text" && annotation.text)
       label += ": " + annotation.text
     if (annotation.tool === "circlecount")
@@ -740,6 +955,17 @@ PanelWindow {
     root.magnifierTextureCaptured = true
   }
 
+  function captureTargetSize(item, pixelSize) {
+    const rawScale = item && item.window
+      ? Number(item.window.devicePixelRatio) : 1
+    const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
+    // grabToImage scales its requested logical size by the window DPR.
+    return Qt.size(
+      Math.max(1, Math.round(pixelSize.width / scale)),
+      Math.max(1, Math.round(pixelSize.height / scale))
+    )
+  }
+
   function capturePixelSampleSource() {
     if (!magnifier.visible || !root.captureSourceReady
         || root.pixelSampleCapturePending
@@ -752,6 +978,9 @@ PanelWindow {
         qsTr("Could not create a temporary pixel sample.")
       return
     }
+    const captureSize = root.captureTargetSize(
+      root.captureSourceItem, root.captureSourceSize
+    )
     root.pixelSampleCapturePending = true
     ScreenshotService.registerPixelSampleSource(
       path, root.captureSourceSize.width, root.captureSourceSize.height
@@ -768,7 +997,7 @@ PanelWindow {
       ScreenshotService.finishPixelSampleCapture(path, saved)
       if (saved)
         root.schedulePixelSample()
-    }, root.captureSourceSize)
+    }, captureSize)
   }
 
   function schedulePixelSample() {
@@ -792,6 +1021,7 @@ PanelWindow {
   surfaceFormat.opaque: false
   WlrLayershell.namespace: "myquickshell-screenshot"
   WlrLayershell.layer: ScreenshotService.phase === "preparing"
+      && !ScreenshotService.captureIsDebugScreenshot
     ? WlrLayer.Background : WlrLayer.Overlay
   WlrLayershell.keyboardFocus: !ScreenshotService.passthroughEnabled
     && ((ScreenshotService.phase === "select"
@@ -802,6 +1032,7 @@ PanelWindow {
   Shortcut {
     sequence: root.qtShortcutSequence(ScreenshotService.shortcut)
     context: Qt.ApplicationShortcut
+    autoRepeat: false
     enabled: root.liveThisScreen
       && (ScreenshotService.phase === "annotate"
         || ScreenshotService.phase === "preparing")
@@ -842,13 +1073,13 @@ PanelWindow {
     }
 
     HoverHandler {
+      id: overlayHoverHandler
       acceptedDevices: PointerDevice.Mouse
-      onPointChanged: {
-        root.pointerX = point.position.x
-        root.pointerY = point.position.y
-      }
+      onPointChanged: root.updatePointerFromHover()
       onHoveredChanged: {
         root.pointerInside = hovered
+        if (hovered)
+          root.updatePointerFromHover()
         if (!hovered && ScreenshotService.liveAnnotationActive)
           ScreenshotService.endLiveAnnotationZoom()
       }
@@ -1145,9 +1376,85 @@ PanelWindow {
             modelData: annotationDelegate.modelData
             index: annotationDelegate.index
             sourceItem: root.captureSourceItem
+            sourcePixelSize: root.captureSourceSize
             saving: root.savingThisScreen
             regionX: root.regionX
             regionY: root.regionY
+          }
+        }
+      }
+
+      // Keep OCR geometry in captured pixels so drawing and hit-testing share
+      // the same crop-to-canvas transform.
+      Item {
+        id: screenshotOcrCoordinates
+        x: ScreenshotService.screenshotOcrRegionX
+        y: ScreenshotService.screenshotOcrRegionY
+        width: ScreenshotService.screenshotOcrImageWidth
+        height: ScreenshotService.screenshotOcrImageHeight
+        visible: root.selectingThisScreen
+          && ScreenshotService.screenshotOcrTextLayerVisible
+          && ScreenshotService.screenshotOcrWordsMappingVersion
+            === ScreenshotService.screenshotOcrMappingVersion
+          && ScreenshotService.screenshotOcrRegionMatchesSelection()
+          && (ScreenshotService.phase === "select"
+            || ScreenshotService.phase === "annotate")
+        z: 4
+        transform: Scale {
+          origin.x: 0
+          origin.y: 0
+          xScale: screenshotOcrCoordinates.width > 0
+            ? ScreenshotService.screenshotOcrRegionWidth
+              / screenshotOcrCoordinates.width : 1
+          yScale: screenshotOcrCoordinates.height > 0
+            ? ScreenshotService.screenshotOcrRegionHeight
+              / screenshotOcrCoordinates.height : 1
+        }
+
+        Repeater {
+          model: root.screenshotOcrTextLayout()
+
+          delegate: Rectangle {
+            required property var modelData
+            x: modelData.left
+            y: modelData.top
+            width: Math.max(1, modelData.right - modelData.left)
+            height: Math.max(1, modelData.bottom - modelData.top)
+            color: Theme.withAlpha(Theme.primary, 0.2)
+          }
+        }
+
+        Repeater {
+          model: root.selectedOcrTextRuns()
+
+          delegate: Rectangle {
+            required property var modelData
+            x: modelData.left
+            y: modelData.top
+            width: Math.max(0, modelData.right - modelData.left)
+            height: Math.max(0, modelData.bottom - modelData.top)
+            color: Theme.withAlpha(Theme.primary, 0.48)
+          }
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.LeftButton
+          cursorShape: root.ocrTextPositionAt(mouseX, mouseY, false) >= 0
+            ? Qt.IBeamCursor : Qt.ArrowCursor
+          preventStealing: true
+          z: 2
+          onPressed: function(mouse) {
+            mouse.accepted = true
+            root.beginOcrTextSelection(mouse.x, mouse.y)
+          }
+          onPositionChanged: function(mouse) {
+            if (pressed)
+              root.extendOcrTextSelection(mouse.x, mouse.y)
+          }
+          onReleased: function(mouse) {
+            root.extendOcrTextSelection(mouse.x, mouse.y)
           }
         }
       }
@@ -1221,14 +1528,46 @@ PanelWindow {
       readonly property real pixelScaleY: root.captureSourceSize.height > 0
         && root.height > 0 ? root.captureSourceSize.height / root.height : 1
       readonly property real zoom: 16 * Math.max(pixelScaleX, pixelScaleY)
+      readonly property int sourcePixelX: Math.max(0, Math.min(
+        root.captureSourceSize.width - 1,
+        Math.floor(root.pointerX * pixelScaleX)
+      ))
+      readonly property int sourcePixelY: Math.max(0, Math.min(
+        root.captureSourceSize.height - 1,
+        Math.floor(root.pointerY * pixelScaleY)
+      ))
       readonly property real pointedPixelX: root.captureSourceSize.width > 0
         ? Math.min(root.captureSourceSize.width - 0.5, Math.max(
-          0.5, Math.floor(root.pointerX * pixelScaleX) + 0.5
+          0.5, sourcePixelX + 0.5
         )) / pixelScaleX : root.pointerX
       readonly property real pointedPixelY: root.captureSourceSize.height > 0
         ? Math.min(root.captureSourceSize.height - 0.5, Math.max(
-          0.5, Math.floor(root.pointerY * pixelScaleY) + 0.5
+          0.5, sourcePixelY + 0.5
         )) / pixelScaleY : root.pointerY
+      readonly property int samplePixelX:
+        ScreenshotService.pixelSampleSourceWidth > 0
+        && root.captureSourceSize.width > 0
+          ? Math.max(0, Math.min(
+            ScreenshotService.pixelSampleSourceWidth - 1,
+            Math.floor((sourcePixelX + 0.5)
+              * ScreenshotService.pixelSampleSourceWidth
+              / root.captureSourceSize.width)
+          )) : sourcePixelX
+      readonly property int samplePixelY:
+        ScreenshotService.pixelSampleSourceHeight > 0
+        && root.captureSourceSize.height > 0
+          ? Math.max(0, Math.min(
+            ScreenshotService.pixelSampleSourceHeight - 1,
+            Math.floor((sourcePixelY + 0.5)
+              * ScreenshotService.pixelSampleSourceHeight
+              / root.captureSourceSize.height)
+          )) : sourcePixelY
+      readonly property bool sampleMatchesPointer:
+        ScreenshotService.sampledPixelX === samplePixelX
+        && ScreenshotService.sampledPixelY === samplePixelY
+      readonly property color sampleOutlineColor:
+        sampleMatchesPointer && ScreenshotService.pixelColorHex !== ""
+          ? ScreenshotService.sampledPixelColor : Theme.primary
       visible: SettingsData.screenshotShowMagnifier
         && ScreenshotService.magnifierEnabled
         && root.pointerInside && root.selectingThisScreen
@@ -1309,7 +1648,8 @@ PanelWindow {
           Text {
             width: parent.width
             height: parent.height / 2
-            text: ScreenshotService.pixelColorHex !== ""
+            text: magnifier.sampleMatchesPointer
+              && ScreenshotService.pixelColorHex !== ""
               ? ScreenshotService.pixelColorHex
               : ScreenshotService.pixelColorError || qsTr("Sampling…")
             color: Theme.surfaceText
@@ -1322,8 +1662,10 @@ PanelWindow {
           Text {
             width: parent.width
             height: parent.height / 2
-            text: ScreenshotService.pixelColorRgba
-              || qsTr("Ctrl+Shift+C copies")
+            text: magnifier.sampleMatchesPointer
+              && ScreenshotService.pixelColorRgba !== ""
+              ? ScreenshotService.pixelColorRgba
+              : qsTr("Ctrl+Shift+C copies")
             color: Theme.surfaceText
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall - 3
@@ -1340,14 +1682,14 @@ PanelWindow {
         onTriggered: {
           if (magnifier.visible)
             ScreenshotService.samplePixelAt(
-              Math.floor(root.pointerX * magnifier.pixelScaleX),
-              Math.floor(root.pointerY * magnifier.pixelScaleY)
+              magnifier.samplePixelX, magnifier.samplePixelY
             )
         }
       }
     }
 
     Rectangle {
+      parent: hudLayer
       visible: magnifier.visible
       x: magnifier.x - Theme.spaceXS
       y: magnifier.y - Theme.spaceXS
@@ -1355,8 +1697,7 @@ PanelWindow {
       height: magnifier.height + Theme.spaceXS * 2
       color: "transparent"
       border.width: Theme.spaceXS
-      border.color: ScreenshotService.pixelColorHex !== ""
-        ? ScreenshotService.sampledPixelColor : Theme.primary
+      border.color: magnifier.sampleOutlineColor
       z: 4
     }
 
@@ -1585,8 +1926,11 @@ PanelWindow {
       }
 
       onTextEdited: ScreenshotService.updateAnnotationText(text)
-      onAccepted: ScreenshotService.commitTextAnnotation()
-      onEditingFinished: ScreenshotService.commitTextAnnotation()
+      onActiveFocusChanged: {
+        if (!activeFocus && ScreenshotService.currentAnnotation
+            && ScreenshotService.currentAnnotation.tool === "text")
+          ScreenshotService.commitTextAnnotation()
+      }
       onVisibleChanged: {
         if (visible && ScreenshotService.currentAnnotation)
           text = ScreenshotService.currentAnnotation.text || ""
@@ -1594,6 +1938,10 @@ PanelWindow {
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Escape) {
           ScreenshotService.cancelCurrentAnnotation()
+          event.accepted = true
+        } else if (event.key === Qt.Key_Return
+            || event.key === Qt.Key_Enter) {
+          ScreenshotService.commitTextAnnotation()
           event.accepted = true
         }
       }
@@ -1664,7 +2012,7 @@ PanelWindow {
           text: qsTr("Click to select, Ctrl/Shift-click to extend, or drag a box on the image.")
           color: Theme.surfaceVariantText
           font.family: Theme.fontFamily
-          font.pixelSize: Theme.fontSizeSmall - 1
+          font.pixelSize: Theme.fontSizeSmall
           wrapMode: Text.Wrap
         }
 
@@ -1723,7 +2071,7 @@ PanelWindow {
                   + Math.round(modelData.value * 100) + "%"
                 color: Theme.surfaceText
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall - 1
+                font.pixelSize: Theme.fontSizeSmall
                 verticalAlignment: Text.AlignVCenter
               }
 
@@ -1898,16 +2246,18 @@ PanelWindow {
           visible: ScreenshotService.phase !== "saving"
           width: visible ? Math.min(overlay.width * 0.36, 240) : 0
           height: Theme.spaceXL * 2
-          text: ScreenshotService.phase === "annotate"
+          text: ScreenshotService.screenshotSessionStack.length > 0
+            ? qsTr("Debug capture active · Save or cancel to resume the previous screenshot.")
+            : ScreenshotService.phase === "annotate"
             && ScreenshotService.annotationTool === "eraser"
             ? (SettingsData.screenshotShowMagnifier
               ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · C: Loupe · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes")
               : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Item removes touched objects · Stroke erases annotation parts · Pixels creates transparent holes"))
             : ScreenshotService.phase === "annotate"
             && ScreenshotService.annotationTool === "pixelate"
-            ? (SettingsData.screenshotShowMagnifier
-              ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Pixelation is not secure redaction · C: Loupe")
-              : qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · Pixelation is not secure redaction"))
+            ? (ScreenshotService.pixelateMode === "secure"
+              ? qsTr("Secure mosaic never samples pixels inside its marked area")
+              : qsTr("Standard pixelation is not secure redaction"))
             : ScreenshotService.phase === "annotate"
               ? (SettingsData.screenshotShowMagnifier
                 ? qsTr("Space: toolbar · Ctrl +/-: zoom · Middle-drag: pan · 1:1: reset · C: Loupe · Select/move · Ctrl+Z/Y undo/redo · Delete removes · Esc cancels")
@@ -2072,6 +2422,7 @@ PanelWindow {
                 { label: qsTr("Mark"), tool: "marker", icon: "ink_highlighter" },
                 { label: qsTr("Text"), tool: "text", icon: "text_fields" },
                 { label: qsTr("Pixelate"), tool: "pixelate", icon: "grid_on" },
+                { label: qsTr("Invert"), tool: "invert", icon: "invert_colors" },
                 { label: qsTr("Blur"), tool: "blur", icon: "blur_on" },
                 { label: qsTr("Censor"), tool: "censor", icon: "block" },
                 { label: qsTr("Erase"), tool: "eraser", icon: "ink_eraser" },
@@ -2129,6 +2480,45 @@ PanelWindow {
               }
             }
 
+          }
+        }
+
+        Row {
+          visible: root.showPixelateOptions
+          spacing: Theme.spaceXS
+
+          Repeater {
+            model: [
+              { label: qsTr("Standard"), value: "standard" },
+              { label: qsTr("Secure"), value: "secure" }
+            ]
+
+            delegate: Rectangle {
+              required property var modelData
+              width: pixelateModeText.implicitWidth + Theme.spaceS * 2
+              height: Theme.spaceXL
+              radius: Theme.hoverRadius
+              color: ScreenshotService.pixelateMode === modelData.value
+                ? Theme.withAlpha(Theme.primary, 0.2)
+                : pixelateModeMouse.containsMouse
+                  ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+              Text {
+                id: pixelateModeText
+                anchors.centerIn: parent
+                text: modelData.label
+                color: Theme.surfaceText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+              }
+
+              MouseArea {
+                id: pixelateModeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: ScreenshotService.setPixelateMode(modelData.value)
+              }
+            }
           }
         }
 
@@ -2324,7 +2714,7 @@ PanelWindow {
             text: ScreenshotService.selectedAnnotationIndexes.length
             color: Theme.primary
             font.family: Theme.monoFontFamily
-            font.pixelSize: Theme.fontSizeSmall - 2
+            font.pixelSize: Theme.fontSizeSmall
             visible: ScreenshotService.selectedAnnotationIndexes.length > 0
           }
 
@@ -2637,6 +3027,39 @@ PanelWindow {
             anchors.fill: parent
             hoverEnabled: true
             onClicked: root.copyCaptureText()
+          }
+        }
+
+        Rectangle {
+          visible: ScreenshotService.phase === "select"
+            || (ScreenshotService.phase === "annotate"
+              && !ScreenshotService.liveAnnotationActive)
+          width: Theme.spaceXL * 4
+          height: Theme.spaceXL
+          radius: Theme.hoverRadius
+          color: ScreenshotService.screenshotOcrTextLayerVisible
+            ? Theme.withAlpha(Theme.primary, 0.2)
+            : selectTextMouse.containsMouse
+              ? Theme.withAlpha(Theme.surfaceText, 0.12) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            text: qsTr("Select text")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+
+          MouseArea {
+            id: selectTextMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: {
+              if (root.ensureCaptureFrame())
+                ScreenshotService.toggleScreenshotOcrTextLayer()
+            }
           }
         }
 
@@ -3260,7 +3683,10 @@ PanelWindow {
               width: Theme.spaceXL * 2
               height: parent.height
               radius: Theme.hoverRadius
-              color: Theme.withAlpha(Theme.surfaceText, 0.12)
+              color: Theme.withAlpha(
+                Theme.surfaceText,
+                cancelColorPickerMouse.containsMouse ? 0.2 : 0.12
+              )
 
               Text {
                 anchors.fill: parent
@@ -3273,7 +3699,9 @@ PanelWindow {
               }
 
               MouseArea {
+                id: cancelColorPickerMouse
                 anchors.fill: parent
+                hoverEnabled: true
                 onClicked: root.closeColorPicker()
               }
             }
@@ -3282,7 +3710,10 @@ PanelWindow {
               width: Theme.spaceXL * 2
               height: parent.height
               radius: Theme.hoverRadius
-              color: Theme.withAlpha(Theme.primary, 0.24)
+              color: Theme.withAlpha(
+                Theme.primary,
+                applyColorPickerMouse.containsMouse ? 0.36 : 0.24
+              )
 
               Text {
                 anchors.fill: parent
@@ -3295,7 +3726,9 @@ PanelWindow {
               }
 
               MouseArea {
+                id: applyColorPickerMouse
                 anchors.fill: parent
+                hoverEnabled: true
                 onClicked: root.applyPickerColor()
               }
             }
@@ -3332,8 +3765,13 @@ PanelWindow {
             && (event.modifiers & Qt.ControlModifier) !== 0)
           && !isScreenshotSaveShortcut)
         return
+      if (annotationTextInput.activeFocus
+          && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+        return
       if (event.key === Qt.Key_Escape) {
-        if (ScreenshotService.currentAnnotation)
+        if (ScreenshotService.screenshotOcrTextLayerVisible)
+          ScreenshotService.toggleScreenshotOcrTextLayer()
+        else if (ScreenshotService.currentAnnotation)
           ScreenshotService.cancelCurrentAnnotation()
         else if (root.annotationListOpen)
           root.annotationListOpen = false
@@ -3355,8 +3793,11 @@ PanelWindow {
         }
         event.accepted = true
       } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-        if (ScreenshotService.currentAnnotation)
+        if (ScreenshotService.currentAnnotation
+            && ScreenshotService.currentAnnotation.tool === "text")
           ScreenshotService.commitTextAnnotation()
+        else if (ScreenshotService.currentAnnotation)
+          event.accepted = true
         else if (ScreenshotService.phase === "select")
           root.editCaptureFrame()
         else
@@ -3382,10 +3823,17 @@ PanelWindow {
             || ScreenshotService.phase === "annotate")) {
         if (magnifier.visible) {
           ScreenshotService.copyPixelColorAt(
-            Math.floor(root.pointerX * magnifier.pixelScaleX),
-            Math.floor(root.pointerY * magnifier.pixelScaleY)
+            magnifier.samplePixelX, magnifier.samplePixelY
           )
         }
+        event.accepted = true
+      } else if (event.key === Qt.Key_C
+          && (event.modifiers & Qt.ControlModifier) !== 0
+          && (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0
+          && ScreenshotService.screenshotOcrTextLayerVisible
+          && (ScreenshotService.phase === "select"
+            || ScreenshotService.phase === "annotate")) {
+        ScreenshotService.copySelectedScreenshotOcrText()
         event.accepted = true
       } else if (event.key === Qt.Key_C
           && (event.modifiers & Qt.ControlModifier) !== 0
@@ -3469,12 +3917,85 @@ PanelWindow {
           root.magnifierTextureCaptured = false
         }
       }
+      function onScreenshotSessionSuspended() {
+        if (!root.selectingThisScreen
+            && !(ScreenshotService.selectedScreen === null
+              && root.showToolbar))
+          return
+        const states = root.suspendedScreenshotUiStates.slice()
+        states.push({
+          screenName: String(root.targetScreen.name),
+          canvasZoom: root.canvasZoom,
+          canvasPanX: root.canvasPanX,
+          canvasPanY: root.canvasPanY,
+          zoomSnapshotActive: root.zoomSnapshotActive,
+          toolbarShown: root.toolbarShown,
+          annotationListOpen: root.annotationListOpen,
+          toolbarMessageTooltipOpen: root.toolbarMessageTooltipOpen,
+          colorPickerOpen: root.colorPickerOpen,
+          pickerHue: root.pickerHue,
+          pickerSaturation: root.pickerSaturation,
+          pickerValue: root.pickerValue,
+          pickerAlpha: root.pickerAlpha,
+          pickerColor: root.pickerColor,
+          pickerHexText: root.pickerHexText,
+          colorHexInputText: colorHexInput.text
+        })
+        root.suspendedScreenshotUiStates = states
+        root.cancelZoomSnapshotCapture()
+        root.zoomSnapshotActive = false
+        root.canvasZoom = 1
+        root.canvasPanX = 0
+        root.canvasPanY = 0
+        root.toolbarShown = true
+        root.annotationListOpen = false
+        root.colorPickerOpen = false
+        root.syncCanvasZoom()
+      }
+      function onNestedScreenshotFrameRequested(screenName, outputPath) {
+        if (String(root.targetScreen.name) === String(screenName))
+          root.captureNestedScreenshotFrame(outputPath)
+      }
+      function onScreenshotSessionResumed() {
+        const states = root.suspendedScreenshotUiStates.slice()
+        if (states.length === 0)
+          return
+        const state = states[states.length - 1]
+        if (state.screenName !== String(root.targetScreen.name))
+          return
+        states.pop()
+        root.suspendedScreenshotUiStates = states
+        root.canvasZoom = state.canvasZoom
+        root.canvasPanX = state.canvasPanX
+        root.canvasPanY = state.canvasPanY
+        root.zoomSnapshotActive = state.zoomSnapshotActive
+        root.toolbarShown = state.toolbarShown
+        root.annotationListOpen = state.annotationListOpen
+        root.toolbarMessageTooltipOpen =
+          state.toolbarMessageTooltipOpen
+        root.colorPickerOpen = state.colorPickerOpen
+        root.pickerHue = state.pickerHue
+        root.pickerSaturation = state.pickerSaturation
+        root.pickerValue = state.pickerValue
+        root.pickerAlpha = state.pickerAlpha
+        root.pickerColor = state.pickerColor
+        root.pickerHexText = state.pickerHexText
+        colorHexInput.text = state.colorHexInputText
+        root.magnifierTextureCaptured = false
+        root.syncCanvasZoom()
+        Qt.callLater(function() {
+          root.captureMagnifierTexture()
+          root.capturePixelSampleSource()
+        })
+      }
       function onPixelColorSampled() {
         root.schedulePixelSample()
       }
       function onLiveAnnotationActiveChanged() {
         root.syncInputPassthrough()
         if (ScreenshotService.liveAnnotationActive) {
+          const hadSuspendedLiveUi =
+            root.suspendedLiveOverlayUiState !== null
           root.savedLiveCanvasZoom = root.canvasZoom
           root.savedLiveCanvasPanX = root.canvasPanX
           root.savedLiveCanvasPanY = root.canvasPanY
@@ -3488,6 +4009,12 @@ PanelWindow {
               && !ScreenshotService.freezeFrame)
             root.setCanvasZoom(root.savedLiveCanvasZoom)
           root.restoreSuspendedLiveOverlayUiState()
+          if (!hadSuspendedLiveUi) {
+            root.pointerX = 0
+            root.pointerY = 0
+            root.pointerInside = false
+            root.updatePointerFromHover()
+          }
         } else {
           root.cancelZoomSnapshotCapture()
           root.zoomSnapshotActive = false
@@ -3498,6 +4025,10 @@ PanelWindow {
             root.clampCanvasPan()
           }
           root.hasSavedLiveCanvasZoom = false
+          root.pointerX = 0
+          root.pointerY = 0
+          root.pointerInside = false
+          root.updatePointerFromHover()
         }
         if (root.liveThisScreen || root.selectingThisScreen)
           root.syncCanvasZoom()
