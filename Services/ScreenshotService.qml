@@ -28,6 +28,10 @@ Singleton {
   property string activeLiveAnnotationShortcut: ""
   property string activePassthroughShortcut: ""
   property string boundPassthroughShortcut: ""
+  property var previousScreenshotBindings: []
+  property var previousLiveAnnotationBindings: []
+  property var previousPassthroughBindings: []
+  property var requestedPreviousBindings: []
   property var auxiliaryShortcutQueue: []
   property string liveAnnotationShortcutStatus: ""
   property bool liveAnnotationShortcutStatusIsError: false
@@ -223,8 +227,8 @@ Singleton {
   property bool shortcutCaptureActive: false
   property bool shortcutCheckPending: false
   property bool shortcutApplyPending: false
-  property bool compositorShortcutConflict: false
-  property bool requestedShortcutAlreadyBound: false
+  property int requestedConflictingBindings: 0
+  property int requestedManagedConflictingBindings: 0
   property string shortcutStatus: qsTr("Checking Hyprland shortcut…")
   property bool shortcutStatusIsError: false
 
@@ -3070,8 +3074,9 @@ Singleton {
         || configBindCheckProcess.running)
       return false
     root.shortcutCheckPending = true
-    root.compositorShortcutConflict = false
-    root.requestedShortcutAlreadyBound = false
+    root.requestedConflictingBindings = 0
+    root.requestedManagedConflictingBindings = 0
+    root.requestedPreviousBindings = []
     root.setRequestedShortcutStatus(
       qsTr("Checking Hyprland shortcuts…"), false
     )
@@ -3081,37 +3086,49 @@ Singleton {
 
   function restoreAuxiliaryShortcuts(force) {
     if (force) {
-      const liveShortcut = WallpaperService.canonicalShortcut(
-        SettingsData.liveAnnotationShortcut || "SUPER + X"
-      )
-      const passthroughShortcut = WallpaperService.canonicalShortcut(
-        SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
-      )
-      if (root.activeLiveAnnotationShortcut
-          && root.activeLiveAnnotationShortcut !== liveShortcut)
-        root.unbindAuxiliaryShortcut(root.activeLiveAnnotationShortcut)
-      if (root.boundPassthroughShortcut
-          && root.boundPassthroughShortcut !== passthroughShortcut)
-        root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
       root.activeLiveAnnotationShortcut = ""
       root.activePassthroughShortcut = ""
       root.boundPassthroughShortcut = ""
+      root.previousLiveAnnotationBindings = []
+      root.previousPassthroughBindings = []
+    } else if (root.activeLiveAnnotationShortcut
+        && root.activeLiveAnnotationShortcut
+          !== WallpaperService.canonicalShortcut(
+            SettingsData.liveAnnotationShortcut || "SUPER + X"
+          )) {
+      root.restoreManagedShortcut(
+        root.activeLiveAnnotationShortcut,
+        root.previousLiveAnnotationBindings
+      )
+      root.activeLiveAnnotationShortcut = ""
+      root.previousLiveAnnotationBindings = []
+    }
+    if (!force && root.boundPassthroughShortcut
+        && root.boundPassthroughShortcut
+          !== WallpaperService.canonicalShortcut(
+            SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
+          )) {
+      root.restoreManagedShortcut(
+        root.boundPassthroughShortcut,
+        root.previousPassthroughBindings
+      )
+      root.boundPassthroughShortcut = ""
+      root.previousPassthroughBindings = []
     }
     root.pendingLiveAnnotationShortcut =
       SettingsData.liveAnnotationShortcut || "SUPER + X"
     root.pendingPassthroughShortcut =
       SettingsData.annotationPassthroughShortcut || "ALT + SHIFT + X"
-    root.auxiliaryShortcutQueue = [
-      {
-        action: "liveAnnotation",
-        shortcut: SettingsData.liveAnnotationShortcut || "SUPER + X"
-      },
-      {
-        action: "passthrough",
-        shortcut: SettingsData.annotationPassthroughShortcut
-          || "ALT + SHIFT + X"
-      }
-    ]
+    root.enqueueShortcut("liveAnnotation", root.pendingLiveAnnotationShortcut)
+    root.enqueueShortcut("passthrough", root.pendingPassthroughShortcut)
+  }
+
+  function enqueueShortcut(action, shortcut) {
+    const queue = root.auxiliaryShortcutQueue.filter(function(request) {
+      return request.action !== action
+    })
+    queue.push({ action: action, shortcut: shortcut })
+    root.auxiliaryShortcutQueue = queue
     auxiliaryShortcutTimer.start()
   }
 
@@ -3140,10 +3157,15 @@ Singleton {
       auxiliaryShortcutTimer.start()
       return
     }
-    const active = request.action === "liveAnnotation"
-      ? root.activeLiveAnnotationShortcut
-      : root.activePassthroughShortcut
-    if (active === root.requestedShortcut) {
+    const active = request.action === "screenshot"
+      ? root.activeShortcut
+      : request.action === "liveAnnotation"
+        ? root.activeLiveAnnotationShortcut
+        : root.activePassthroughShortcut
+    const passthroughNeedsBind = request.action === "passthrough"
+      && root.liveAnnotationActive
+      && root.boundPassthroughShortcut !== root.requestedShortcut
+    if (active === root.requestedShortcut && !passthroughNeedsBind) {
       auxiliaryShortcutTimer.start()
       return
     }
@@ -3178,28 +3200,32 @@ Singleton {
       )
       return
     }
+    if (force) {
+      root.activeShortcut = ""
+      root.shortcutBound = false
+      root.previousScreenshotBindings = []
+    } else if (root.activeShortcut && root.activeShortcut !== shortcut) {
+      root.restoreManagedShortcut(
+        root.activeShortcut,
+        root.previousScreenshotBindings
+      )
+      root.activeShortcut = ""
+      root.shortcutBound = false
+      root.previousScreenshotBindings = []
+    }
     if (!force && root.shortcutBound && root.activeShortcut === shortcut) {
       root.pendingShortcut = shortcut
       root.setShortcutStatus(qsTr("Applied: %1").arg(shortcut), false)
       return
     }
-    if (root.activeShortcut
-        && (force || root.activeShortcut !== shortcut))
-      root.unbindScreenshotShortcut(root.activeShortcut)
-    root.bindScreenshotShortcut(shortcut)
-    root.activeShortcut = shortcut
-    root.shortcutBound = true
     root.pendingShortcut = shortcut
-    root.requestedShortcut = ""
-    root.shortcutCheckPending = false
-    root.shortcutApplyPending = false
-    root.setShortcutStatus(qsTr("Applied: %1").arg(shortcut), false)
+    root.enqueueShortcut("screenshot", shortcut)
   }
 
   function bindScreenshotShortcut(shortcut) {
     const command = "qs -p " + root.shellQuote(Quickshell.shellDir)
       + " ipc call screenshot capture"
-    root.dispatchLua("hl.bind("
+    root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + "); hl.bind("
       + root.luaString(shortcut)
       + ", hl.dsp.exec_cmd(" + root.luaString(command) + ")"
       + ", { description = "
@@ -3213,20 +3239,84 @@ Singleton {
       ? "MyQuickshell live annotation" : "MyQuickshell pointer passthrough"
     const command = "qs -p " + root.shellQuote(Quickshell.shellDir)
       + " ipc call " + ipcCall
-    root.dispatchLua("hl.bind("
+    root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + "); hl.bind("
       + root.luaString(shortcut)
       + ", hl.dsp.exec_cmd(" + root.luaString(command) + ")"
       + ", { description = " + root.luaString(description) + " })")
   }
 
-  function unbindScreenshotShortcut(shortcut) {
-    if (shortcut)
-      root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + ")")
+  function configuredBinding(binding) {
+    const options = []
+    for (const key of Object.keys(binding.options || {})) {
+      const option = binding.options[key]
+      let value
+      if (option.type === "string")
+        value = root.luaString(option.value)
+      else if (option.type === "boolean")
+        value = option.value ? "true" : "false"
+      else if (option.type === "number" && Number.isFinite(option.value))
+        value = String(option.value)
+      else
+        continue
+      options.push(key + " = " + value)
+    }
+    const optionTable = options.length ? "{ " + options.join(", ") + " }" : ""
+    return "hl.bind(" + root.luaString(binding.shortcut)
+      + ", hl.dsp.exec_cmd(" + root.luaString(binding.command) + ")"
+      + (optionTable ? ", " + optionTable : "") + ")"
   }
 
-  function unbindAuxiliaryShortcut(shortcut) {
-    if (shortcut)
-      root.dispatchLua("hl.unbind(" + root.luaString(shortcut) + ")")
+  function managedRestoreStatement(shortcut, bindings) {
+    if (!shortcut)
+      return ""
+    let statement = "hl.unbind(" + root.luaString(shortcut) + "); "
+    for (const binding of bindings || [])
+      statement += root.configuredBinding(binding) + "; "
+    return statement
+  }
+
+  function restoreManagedShortcut(shortcut, bindings) {
+    const statement = root.managedRestoreStatement(shortcut, bindings)
+    if (statement)
+      root.dispatchLua(statement)
+  }
+
+  function prepareForShutdown() {
+    const bindings = [
+      [root.activeShortcut, root.previousScreenshotBindings],
+      [root.activeLiveAnnotationShortcut, root.previousLiveAnnotationBindings],
+      [root.boundPassthroughShortcut, root.previousPassthroughBindings]
+    ]
+    const statements = []
+    let restoredBindings = 0
+    for (const binding of bindings) {
+      const statement = root.managedRestoreStatement(binding[0], binding[1])
+      if (!statement)
+        continue
+      statements.push(statement)
+      restoredBindings += binding[1].length
+    }
+    if (statements.length > 0)
+      root.dispatchLua(statements.join(" "))
+
+    auxiliaryShortcutTimer.stop()
+    if (bindCheckProcess.running)
+      bindCheckProcess.running = false
+    if (configBindCheckProcess.running)
+      configBindCheckProcess.running = false
+    root.activeShortcut = ""
+    root.shortcutBound = false
+    root.activeLiveAnnotationShortcut = ""
+    root.boundPassthroughShortcut = ""
+    root.previousScreenshotBindings = []
+    root.previousLiveAnnotationBindings = []
+    root.previousPassthroughBindings = []
+    root.auxiliaryShortcutQueue = []
+    root.shortcutCheckPending = false
+    root.shortcutApplyPending = false
+    return restoredBindings > 0
+      ? "Restoring " + restoredBindings + " previous screenshot shortcut binding(s)"
+      : "No previous screenshot shortcut bindings to restore"
   }
 
   function inspectAuxiliaryBindings(output, shortcut, action) {
@@ -3234,10 +3324,10 @@ Singleton {
     try {
       bindings = JSON.parse(output)
     } catch (error) {
-      return { valid: false, conflict: false, alreadyBound: false }
+      return { valid: false, conflictingBindings: 0 }
     }
     if (!Array.isArray(bindings))
-      return { valid: false, conflict: false, alreadyBound: false }
+      return { valid: false, conflictingBindings: 0 }
 
     const parts = shortcut.split(" + ")
     const key = parts.pop()
@@ -3248,21 +3338,38 @@ Singleton {
 
     const ownedDescription = action === "liveAnnotation"
       ? "MyQuickshell live annotation"
-      : "MyQuickshell pointer passthrough"
-    let alreadyBound = false
+      : action === "passthrough"
+        ? "MyQuickshell pointer passthrough"
+        : "MyQuickshell screenshot tool"
+    let conflictingBindings = 0
+    let managedConflictingBindings = 0
     for (const binding of bindings) {
-      if (!binding || typeof binding.key !== "string"
+      if (!binding || typeof binding !== "object")
+        continue
+      if (typeof binding.key !== "string"
           || typeof binding.modmask !== "number"
           || !Number.isInteger(binding.modmask))
-        return { valid: false, conflict: false, alreadyBound: false }
+        return {
+          valid: false,
+          conflictingBindings: 0,
+          managedConflictingBindings: 0
+        }
       if (binding.key.toUpperCase() !== key || binding.modmask !== mask)
         continue
+      if (binding.submap && binding.submap !== "")
+        continue
       if (binding.description === ownedDescription)
-        alreadyBound = true
+        continue
+      if (String(binding.description || "").startsWith("MyQuickshell "))
+        managedConflictingBindings++
       else
-        return { valid: true, conflict: true, alreadyBound: false }
+        conflictingBindings++
     }
-    return { valid: true, conflict: false, alreadyBound: alreadyBound }
+    return {
+      valid: true,
+      conflictingBindings: conflictingBindings,
+      managedConflictingBindings: managedConflictingBindings
+    }
   }
 
   function syncPassthroughShortcutBinding() {
@@ -3270,17 +3377,25 @@ Singleton {
       && root.activePassthroughShortcut !== ""
     if (!shouldBind) {
       if (root.boundPassthroughShortcut)
-        root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
+        root.restoreManagedShortcut(
+          root.boundPassthroughShortcut,
+          root.previousPassthroughBindings
+        )
       root.boundPassthroughShortcut = ""
+      root.previousPassthroughBindings = []
       return
     }
 
     if (root.boundPassthroughShortcut === root.activePassthroughShortcut)
       return
     if (root.boundPassthroughShortcut)
-      root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
-    root.bindAuxiliaryShortcut(root.activePassthroughShortcut, "passthrough")
-    root.boundPassthroughShortcut = root.activePassthroughShortcut
+      root.restoreManagedShortcut(
+        root.boundPassthroughShortcut,
+        root.previousPassthroughBindings
+      )
+    root.boundPassthroughShortcut = ""
+    root.previousPassthroughBindings = []
+    root.enqueueShortcut("passthrough", root.activePassthroughShortcut)
   }
 
   function activateRequestedShortcut() {
@@ -3293,6 +3408,9 @@ Singleton {
 
       const settingKey = action === "liveAnnotation"
         ? "liveAnnotationShortcut" : "annotationPassthroughShortcut"
+      const previousBindings = action === "liveAnnotation"
+        ? root.previousLiveAnnotationBindings.slice()
+        : root.previousPassthroughBindings.slice()
       const updates = {}
       updates[settingKey] = requested
       if (root.shortcutApplyPending
@@ -3308,24 +3426,40 @@ Singleton {
       }
 
       if (action === "liveAnnotation") {
-        if (!root.requestedShortcutAlreadyBound)
-          root.bindAuxiliaryShortcut(requested, action)
         if (previous && previous !== requested)
-          root.unbindAuxiliaryShortcut(previous)
+          root.restoreManagedShortcut(previous, previousBindings)
+        root.bindAuxiliaryShortcut(requested, action)
+        if (previous && previous !== requested)
+          root.previousLiveAnnotationBindings = []
         root.activeLiveAnnotationShortcut = requested
+        root.previousLiveAnnotationBindings =
+          root.requestedPreviousBindings.slice()
         root.liveAnnotationShortcutStatus =
-          qsTr("Applied: %1").arg(requested)
+          root.previousLiveAnnotationBindings.length
+            ? qsTr("Temporarily replacing %1; its previous bind is restored when the shell closes.")
+              .arg(requested)
+            : qsTr("Applied: %1").arg(requested)
         root.liveAnnotationShortcutStatusIsError = false
       } else {
+        if (root.boundPassthroughShortcut
+            && root.boundPassthroughShortcut !== requested)
+          root.restoreManagedShortcut(
+            root.boundPassthroughShortcut,
+            previousBindings
+          )
         root.activePassthroughShortcut = requested
-        if (root.liveAnnotationActive
-            && root.requestedShortcutAlreadyBound)
+        if (root.liveAnnotationActive) {
+          root.bindAuxiliaryShortcut(requested, action)
           root.boundPassthroughShortcut = requested
-        else
-          root.syncPassthroughShortcutBinding()
+          root.previousPassthroughBindings =
+            root.requestedPreviousBindings.slice()
+        }
         root.passthroughShortcutStatus =
           root.liveAnnotationActive
-            ? qsTr("Applied: %1").arg(requested)
+            ? root.previousPassthroughBindings.length
+              ? qsTr("Temporarily replacing %1; its previous bind is restored when live annotation ends.")
+                .arg(requested)
+              : qsTr("Applied: %1").arg(requested)
             : qsTr("Saved; only bound during live annotation: %1")
               .arg(requested)
         root.passthroughShortcutStatusIsError = false
@@ -3337,15 +3471,24 @@ Singleton {
     }
 
     const previous = root.activeShortcut
-    root.bindScreenshotShortcut(requested)
+    const previousBindings = root.previousScreenshotBindings.slice()
+    const requestedBindings = root.requestedPreviousBindings.slice()
     if (previous && previous !== requested)
-      root.unbindScreenshotShortcut(previous)
+      root.restoreManagedShortcut(previous, previousBindings)
+    root.bindScreenshotShortcut(requested)
+    root.previousScreenshotBindings = requestedBindings
+    root.activeShortcut = requested
+    root.shortcutBound = true
 
     if (root.shortcutApplyPending
         && !SettingsData.setMany({ screenshotShortcut: requested })) {
-      root.unbindScreenshotShortcut(requested)
-      if (previous)
+      root.restoreManagedShortcut(requested, requestedBindings)
+      if (previous) {
         root.bindScreenshotShortcut(previous)
+        root.previousScreenshotBindings = previousBindings
+      } else {
+        root.previousScreenshotBindings = []
+      }
       root.activeShortcut = previous
       root.shortcutBound = previous !== ""
       root.shortcutCheckPending = false
@@ -3358,13 +3501,14 @@ Singleton {
       return
     }
 
-    root.activeShortcut = requested
-    root.shortcutBound = true
     root.pendingShortcut = requested
     root.shortcutCheckPending = false
     root.shortcutApplyPending = false
     root.setShortcutStatus(
-      qsTr("Shortcut applied: %1").arg(requested),
+      root.previousScreenshotBindings.length
+        ? qsTr("Temporarily replacing %1; its previous bind is restored when the shell closes.")
+          .arg(requested)
+        : qsTr("Shortcut applied: %1").arg(requested),
       false
     )
     auxiliaryShortcutTimer.start()
@@ -3557,22 +3701,21 @@ Singleton {
         root.requestedShortcut,
         root.requestedShortcutAction
       )
-      if (!result.valid || result.conflict) {
+      if (!result.valid) {
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
         root.setRequestedShortcutStatus(
-          !result.valid
-            ? qsTr("Not applied: couldn't verify existing Hyprland binds.")
-            : qsTr("Not applied: %1 is already in use.")
-              .arg(root.requestedShortcut),
+          qsTr("Not applied: couldn't verify existing Hyprland binds."),
           true
         )
         auxiliaryShortcutTimer.start()
-        console.warn("ScreenshotService: shortcut is already in use or could not be verified; shortcut was not installed.",
+        console.warn("ScreenshotService: unable to verify existing Hyprland binds; shortcut was not installed.",
           root.requestedShortcut)
         return
       }
-      root.requestedShortcutAlreadyBound = result.alreadyBound
+      root.requestedConflictingBindings = result.conflictingBindings
+      root.requestedManagedConflictingBindings =
+        result.managedConflictingBindings
       root.setRequestedShortcutStatus(
         qsTr("Checking Hyprland Lua config…"), false
       )
@@ -3616,26 +3759,34 @@ Singleton {
         return
       }
 
-      const result = ShortcutConfig.inspectBindings(
+      const result = ShortcutConfig.captureExecBindings(
         configBindCheckOutput.text,
         root.requestedShortcut,
         WallpaperService.canonicalShortcut
       )
-      if (!result.valid || result.conflict) {
+      if (!result.valid || result.unrestorable
+          || root.requestedManagedConflictingBindings > 0
+          || root.requestedConflictingBindings > result.bindings.length) {
         root.shortcutCheckPending = false
         root.shortcutApplyPending = false
         root.setRequestedShortcutStatus(
           !result.valid
             ? qsTr("Not applied: couldn't verify shortcut binds in the Lua config.")
-            : qsTr("Not applied: %1 is already used in the Lua config.")
-              .arg(root.requestedShortcut),
+            : result.unrestorable
+              ? qsTr("Not applied: the existing bind cannot be safely restored.")
+                : root.requestedManagedConflictingBindings > 0
+                  ? qsTr("Not applied: %1 is already used by another MyQuickshell shortcut.")
+                    .arg(root.requestedShortcut)
+                  : qsTr("Not applied: %1 is in use by another runtime binding.")
+                .arg(root.requestedShortcut),
           true
         )
         auxiliaryShortcutTimer.start()
-        console.warn("ScreenshotService: shortcut is already in use or could not be verified in Lua config; shortcut was not installed.",
+        console.warn("ScreenshotService: shortcut is not safely restorable or is in use by another runtime binding; shortcut was not installed.",
           root.requestedShortcut)
         return
       }
+      root.requestedPreviousBindings = result.bindings
       root.activateRequestedShortcut()
     }
   }
@@ -4346,10 +4497,19 @@ Singleton {
 
   Component.onDestruction: {
     if (root.activeShortcut)
-      root.unbindScreenshotShortcut(root.activeShortcut)
+      root.restoreManagedShortcut(
+        root.activeShortcut,
+        root.previousScreenshotBindings
+      )
     if (root.activeLiveAnnotationShortcut)
-      root.unbindAuxiliaryShortcut(root.activeLiveAnnotationShortcut)
+      root.restoreManagedShortcut(
+        root.activeLiveAnnotationShortcut,
+        root.previousLiveAnnotationBindings
+      )
     if (root.boundPassthroughShortcut)
-      root.unbindAuxiliaryShortcut(root.boundPassthroughShortcut)
+      root.restoreManagedShortcut(
+        root.boundPassthroughShortcut,
+        root.previousPassthroughBindings
+      )
   }
 }

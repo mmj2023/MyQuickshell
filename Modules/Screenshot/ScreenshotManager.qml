@@ -26,6 +26,10 @@ Item {
       ScreenshotService.start()
       return "Started MyQuickshell screenshot capture"
     }
+
+    function prepareForShutdown(): string {
+      return ScreenshotService.prepareForShutdown()
+    }
   }
 
   IpcHandler {

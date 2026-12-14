@@ -35,10 +35,11 @@ PanelWindow {
     ["png", "webp", "avif"].indexOf(SettingsData.screenshotFormat) >= 0
       ? SettingsData.screenshotFormat : "png"
   readonly property bool dimCaptureBackground:
-    !ScreenshotService.liveAnnotationActive
-    && ((ScreenshotService.phase === "select" && ScreenshotService.hasSelection)
-      || ScreenshotService.phase === "annotate"
-      || ScreenshotService.phase === "error")
+    ((ScreenshotService.phase === "select"
+      || ScreenshotService.phase === "annotate")
+      && ScreenshotService.hasSelection)
+    || (!ScreenshotService.liveAnnotationActive
+      && ScreenshotService.phase === "error")
   readonly property bool showToolbar: ScreenshotService.selectedScreen
     ? root.selectingThisScreen
     : root.targetScreen === Quickshell.screens[0]
@@ -1707,6 +1708,40 @@ PanelWindow {
       visible: root.dimCaptureBackground
         && !(root.selectingThisScreen && ScreenshotService.hasSelection)
       color: Theme.withAlpha(Theme.scrim, 0.46)
+      z: 1
+    }
+
+    Rectangle {
+      parent: zoomCanvas
+      visible: root.dimCaptureBackground && root.selectingThisScreen
+      x: 0
+      y: 0
+      width: root.width
+      height: root.regionY
+      color: Theme.withAlpha(Theme.scrim, 0.24)
+      z: 1
+    }
+
+    Rectangle {
+      parent: zoomCanvas
+      visible: root.dimCaptureBackground && root.selectingThisScreen
+      x: 0
+      y: root.regionY + root.regionHeight
+      width: root.width
+      height: Math.max(0, root.height - y)
+      color: Theme.withAlpha(Theme.scrim, 0.24)
+      z: 1
+    }
+
+    Rectangle {
+      parent: zoomCanvas
+      visible: root.dimCaptureBackground && root.selectingThisScreen
+      x: 0
+      y: root.regionY
+      width: root.regionX
+      height: root.regionHeight
+      color: Theme.withAlpha(Theme.scrim, 0.24)
+      z: 1
     }
 
     Rectangle {
@@ -1717,6 +1752,7 @@ PanelWindow {
       width: root.regionWidth
       height: root.regionY
       color: Theme.withAlpha(Theme.scrim, 0.46)
+      z: 2
     }
 
     Rectangle {
@@ -1727,6 +1763,18 @@ PanelWindow {
       width: root.regionWidth
       height: Math.max(0, root.height - y)
       color: Theme.withAlpha(Theme.scrim, 0.46)
+      z: 2
+    }
+
+    Rectangle {
+      parent: zoomCanvas
+      visible: root.dimCaptureBackground && root.selectingThisScreen
+      x: root.regionX + root.regionWidth
+      y: root.regionY
+      width: Math.max(0, root.width - x)
+      height: root.regionHeight
+      color: Theme.withAlpha(Theme.scrim, 0.24)
+      z: 1
     }
 
     Rectangle {
@@ -1737,6 +1785,7 @@ PanelWindow {
       width: root.regionX
       height: root.regionHeight
       color: Theme.withAlpha(Theme.scrim, 0.46)
+      z: 2
     }
 
     Rectangle {
@@ -1747,6 +1796,7 @@ PanelWindow {
       width: Math.max(0, root.width - x)
       height: root.regionHeight
       color: Theme.withAlpha(Theme.scrim, 0.46)
+      z: 2
     }
 
     Rectangle {
@@ -1761,7 +1811,7 @@ PanelWindow {
       color: "transparent"
       border.width: root.fullFrameSelected ? 0 : 2
       border.color: Theme.primary
-      z: 1
+      z: 3
 
       Repeater {
         model: ScreenshotService.phase === "select"
