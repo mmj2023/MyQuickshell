@@ -606,7 +606,7 @@ Copyright (C) 2026 mmj2023
 
 ## Showcase
 
-![MyQuickshell desktop bar showcase](assets/Mybar_showcase.png)
+![MyQuickshell desktop bar showcase](assets/MyQuickshell-showcase_full_desktop.webp)
 
 ## Structure
 
