@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": "settings.quick",
+      "label": "Quick settings",
+      "description": "Open shell controls and settings",
+      "icon": "tune",
+      "keywords": ["settings", "control center", "options"],
+      "action": "open-settings",
+      "baseScore": -5
+    },
+    {
+      "id": "system.lock",
+      "label": "Lock screen",
+      "description": "Lock this session",
+      "icon": "lock",
+      "keywords": ["security", "session"],
+      "action": "lock"
+    },
+    {
+      "id": "launcher.clear-history",
+      "label": "Clear launcher history",
+      "description": "Forget recent commands and selections",
+      "icon": "history",
+      "keywords": ["history", "recent"],
+      "action": "clear-history"
+    }
+  ]
+}
