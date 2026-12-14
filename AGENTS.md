@@ -49,6 +49,10 @@ explicitly requests that specific read-only probe.
 Every keybinding the shell attempts to install or manage must have an entry in
 Settings > Diagnostics showing its configured shortcut and current status.
 Add or update the diagnostics entry in the same change as the binding.
+When replacing a configured bind, restore its prior definition on shortcut
+changes and shell shutdown. `myqs_nob stop` must invoke the responsible
+service's shutdown IPC before killing Quickshell; component-destruction
+dispatch is only a fallback.
 
 All AI coding agents working in this repository must follow these shared UI
 theming and spacing rules, in addition to any tool-specific instructions.
@@ -161,3 +165,14 @@ default control style does not match the shell theme. For every such control:
   not maintain a second editable copy or text-rendering overlay.
 - Use `qmllint -I . <changed-files>` for focused QML validation and
   `git diff --check` for whitespace validation.
+
+## Shared Neovim integration
+
+- Reuse `Services/NotesNvimBridge.py` for Neovim-backed shell features instead
+  of adding a feature-specific Python bridge. Add an explicit bridge mode for
+  a transient editor when isolation is needed; do not let it edit or persist
+  Notes buffers.
+- Reuse the shared `NotesService` Neovim key mapping and established
+  snapshot/input protocol where applicable. Keep Neovim as the source of truth
+  for cursor, mode, and selections, and render those snapshots read-only in
+  QML while the backend is active.

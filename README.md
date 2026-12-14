@@ -45,6 +45,78 @@ by default; enable persistent matches with `:set hlsearch` or
 `:lua vim.opt.hlsearch = true`. Line numbers default to both absolute and
 relative (`:set nu relativenumber`).
 
+The built-in launcher opens from the bar button or Super+Space. It searches
+installed applications and desktop actions, open Hyprland windows, shell
+settings, recent selections, and configurable menu actions in separate
+Applications, Desktop settings, Windows, and Command line sections. Each section
+can scroll through all of its matches; sections appear side by side, the best
+match is selected, Ctrl+Left/Right
+switches sections, and Ctrl+Tab switches between a section's results and its
+subsections (such as Desktop actions). Subsections have their own scrollable
+lists and keep several actions visible beneath the application results.
+History results and history-based ghost completions are disabled by default.
+Enable the History section in Quick Settings to show them; its privacy mode
+shows the highest-ranked 2–3 matches only when a typed query has exactly 2–3
+history matches, with the best prefix completion kept as ghost text. History
+results and ghost completions are blurred by default, with a separate blur
+toggle. Reopening offers
+the last query as ghost text only when history is enabled and its current
+display mode permits it, without inserting it or changing Neovim mode.
+Ctrl+Up/Down cycles command history. Prefix
+queries with `>` to run a shell command, `=` for arithmetic, `@` for a web
+search, `/` for files throughout the home directory, or `?` to search settings.
+Automatic local file results in regular searches are optional and can be
+enabled in Quick Settings; `/query` remains available when the option is off.
+File search indexes regular files throughout the home directory, without a
+depth limit; unreadable directories are skipped. The index is cached locally,
+refreshed after 24 hours on the next search, and can be rebuilt from Quick
+Settings.
+Use `= 10 km to mi` for unit conversion, `date <timestamp-or-date> [in Zone]`
+for date/epoch conversion, and `time Zone` or
+`time 09:00 UTC to Asia/Tokyo` for time-zone lookup/conversion. Prefix text
+with `#` to generate a SHA-256 hash (`#sha1`, `#sha512`, and `#md5` are also
+supported), or `:` to search emoji and symbols; selecting a conversion, hash,
+emoji, or symbol copies it to the clipboard.
+Typing `@query` fetches web results into the launcher. SearXNG is the default
+provider (`http://127.0.0.1:6060`); change the provider or SearXNG base URL in
+Quick Settings. SearXNG also supplies a separate image-results section;
+results show site favicons and image previews, with per-image Copy/Save buttons
+and Ctrl+C/Ctrl+S actions for the selected image. DuckDuckGo is also available
+as an external provider, but may require
+human verification. Search queries go to the selected provider; site icons
+are fetched from DuckDuckGo's favicon service by hostname, and image previews
+and downloads come from the image URLs returned by SearXNG. SearXNG must have
+JSON search output enabled.
+Recognized shell commands can also be run directly without `>`; unmatched
+searches fall back to a web search. Command mode suggests executables found on
+`PATH` and completes matching argument paths with Tab; directory completions
+retain a trailing slash so they can be explored further. Recent commands and
+selections are persisted in
+`$XDG_CONFIG_HOME/myquickshell/launcher-history.json` (default:
+`~/.config/myquickshell/launcher-history.json`). Boolean settings can be
+toggled from results, while other settings open Quick Settings. Additional
+menu entries can be supplied in
+`$XDG_CONFIG_HOME/myquickshell/launcher.jsonc` (default:
+`~/.config/myquickshell/launcher.jsonc`).
+
+Desktop widgets can be managed from the desktop right-click menu or Quick
+Settings → Desktop Widgets. The widget editor supports dragging, resizing,
+hiding, removing, and adding widgets; it shows live pixel position and size, and
+right-clicking an individual widget while editing opens its own action menu.
+Layouts are saved in MyQuickshell settings and shared across displays. Widgets
+are click-through by default so they do not block other desktop widgets; toggle
+input from the editor when a widget needs pointer or keyboard interaction. The
+included analog clock/date and system-info widgets are enabled by default.
+System info runs the per-widget command configured in Quick Settings and
+displays its standard output and any errors, including ANSI terminal colors.
+Commands run inside a pseudo-terminal so color-aware programs emit their normal
+terminal output. The default is `fastfetch`; fastfetch is optional, and the
+command can be changed to any installed command or shell pipeline. Each system
+info widget has its own refresh interval and maximum run count in Quick
+Settings; it runs once immediately and then at the configured interval, and a
+maximum of `0` means unlimited runs. This is a captured-output terminal view,
+not an interactive terminal emulator.
+
 > Requires a compositor with the wlr-layer-shell protocol (Hyprland, river,
 > sway, and friends all support it). Workspace state is read via `hyprctl`; the
 > bar degrades gracefully on other compositors, simply hiding that widget.
@@ -87,13 +159,97 @@ relative (`:set nu relativenumber`).
 - **Required:** Quickshell 0.3.2 or newer with Qt 6 (including the
   `quickshell` and `qs` command-line tools), and a Wayland compositor
   supporting `wlr-layer-shell`.
+- **Optional:** `fastfetch` is the default command for the system-info desktop
+  widget. If it is unavailable, the widget displays the command error; users
+  can set another installed command in Quick Settings → Desktop Widgets.
+  `script` from util-linux supplies the pseudo-terminal used by that widget.
+  Without it, system-info commands cannot run and the widget displays the
+  command error; other shell features are unaffected.
+- **Keyboard mouse overlay (optional):** Press `Super+Ctrl+X` to open the
+  Mouseless-style grid on the monitor under the pointer. Select a 6x5 cell,
+  press `Space` to refine into a 4x4 grid, select a subcell and press `Space`
+  again to refine once more, then select a final 4x4 cell to click. `Enter`
+  clicks the center of the selected area; `M` selects a move action,
+  `Shift` right-clicks, and holding `Alt` while choosing a final cell starts a
+  drag. `Backspace` returns to the previous grid. `Tab` toggles grid and free
+  mode (`HJKL` or arrow keys move in Vim directions; `Space`, `R`, and `E` hold the
+  left, right, and middle buttons; `M`, `,`, `.`, and `/` scroll). `Escape`
+  closes the overlay, and Page Up/Page Down switches monitors. The overlay
+  dynamically checks for shortcut conflicts and reports its status in the
+  Settings Diagnostics section. It requires the optional native input helper
+  built by `./myqs_nob build`, the `dotool` runtime utility, and write access to
+  `/dev/uinput`; without them it does not open and Diagnostics reports the
+  reason. Mouseless' accessibility-label mode is not included because it is
+  documented as unsupported on Hyprland.
+- **Launcher:** The built-in launcher searches installed applications and
+  desktop actions, Hyprland windows, shell settings, history, and JSONC menu
+  entries. Use `>` for shell commands, `=` for arithmetic, `@` for web search,
+  `/` for file search, and `?` for settings. Optional local file results can
+  be enabled in Quick Settings; regular searches then include matching files
+  from anywhere under the home directory. The first file query builds a full
+  regular-file index (unreadable directories are skipped); the index is cached
+  locally, refreshed after 24 hours on the next search, and can be rebuilt in
+  Quick Settings. Command history and selections are stored in the
+  user's MyQuickshell config directory; command-name suggestions are built
+  from executables on `PATH`; Bash's `compgen` supplies command argument/path
+  completions. Without Bash, argument/path completion is unavailable, while
+  executable suggestions, history, and command execution remain usable.
+  `find` supports file search and command suggestions; `curl` fetches web/image
+  results from the selected provider,
+  and `xdg-open` opens web and file results. SearXNG is the default local
+  provider;
+  GNU `date`, `env`, and the `sha*sum` utilities from coreutils power the
+  optional date/time and text-hash runners; those runners report an error if
+  unavailable.
+  DuckDuckGo is an optional external alternative. Optional `wl-copy` enables
+  copying selected image results; saving remains available without it. If
+  `curl` is unavailable, in-launcher web results and image transfer are
+  unavailable, but browser search remains usable. Add menu actions in
+  `$XDG_CONFIG_HOME/myquickshell/launcher.jsonc` (default:
+  `~/.config/myquickshell/launcher.jsonc`).
+  Automatic Super+Space binding is enabled by default and can be disabled in
+  Quick Settings. On Hyprland it temporarily replaces a statically declared
+  Lua `hl.bind(..., hl.dsp.exec_cmd(...))` binding and restores that binding
+  when disabled or when `./myqs_nob stop` is used. The stop command requests
+  launcher cleanup before stopping Quickshell. If the existing binding cannot
+  be safely reconstructed, automatic takeover is refused; Quick Settings shows
+  a manual bind example instead.
 - **Lock screen:** Open it from Quick settings → Lock. It uses Quickshell's
   Wayland session-lock protocol and PAM's `login` service; successful PAM
   authentication is required to unlock. The clock/date, media controls, and
-  notification count are shown without rendering a wallpaper, and the media
-  and notification options are configurable in Quick settings. The lock uses
-  an opaque themed background: Quickshell 0.3.2's `WlSessionLockSurface` does
-  not support `BackgroundEffect`, so lock-screen blur is not available here.
+  notification count are shown over a blur of the pre-lock desktop contents,
+  without requiring a wallpaper file. Connected
+  accessory battery levels are shown with device-type icons; names are
+  configurable in Quick settings and blurred until hovered. The media and
+  notification options are also configurable there. Quick settings can choose
+  the captured desktop, the global wallpaper stack, the current workspace's
+  wallpaper stack, or an opaque themed background as the source; the blur
+  setting is independent of that choice. The lock-screen keyboard
+  can be toggled from the password field and provides a tenkeyless desktop
+  layout with function, navigation, and arrow keys, plus Shift and Caps Lock.
+  Before requesting the session lock, the shell captures each display from the
+  selected source and keeps the frame in memory. Screen capture uses
+  Quickshell's native screencopy API; wallpaper sources render the selected
+  stack without desktop overlays or audio playback. Content-safe background
+  blur is enabled by default in Quick settings → Lock screen; it downsamples
+  the captured frame before applying a stronger blur to conceal window
+  contents.   Blur is a separate layer over wallpaper sources; disabling it reveals those
+  wallpapers unblurred. Screen captures stay opaque when blur is disabled to
+  avoid exposing window contents; choosing the Opaque background source always
+  uses a solid themed surface. Double-click the lock-screen background to
+  toggle blur. If a display cannot be captured, its lock surface falls back to
+  an opaque themed background; the session still locks.
+  Run `./myqs_nob --debug lock-preview` to toggle a visual preview on every display;
+  it does not lock the session. The preview takes keyboard focus so Escape
+  closes it; other typed keys do not reach apps underneath. Pointer input
+  passes through, and compositor shortcuts such as screenshot capture remain
+  available. A Close preview control and the toggle command also dismiss it.
+  Pointer passthrough requires the optional native input helper. If it is
+  unavailable, the preview refuses to open rather than blocking desktop input.
+  Right-click the launcher for a power menu with lock, log out, suspend,
+  restart, and power-off actions. Suspend/restart/power-off use optional
+  `systemctl`; logout uses `loginctl` for the current session, and failures are
+  shown in the menu.
   Suspend, restart, and power-off controls use optional `systemctl`; if
   unavailable, the failed action is reported on the lock screen.
   The Hyprland lock bind waits for MyQuickshell's secure-state confirmation,
@@ -118,8 +274,9 @@ relative (`:set nu relativenumber`).
   for `./myqs_nob lint`. GHC is optional for normal builds; without it, the Haskell
   GPU fallback is not built. Qt 6 Quick/QML development files, Qt 6 `moc`, and
   `pkg-config` are optional and build the native input helper used for
-  live-overlay pointer passthrough; without them, screenshots and live drawing
-  work, but clicks cannot pass through the overlay. The helper also uses Qt 6
+  lock-preview and live-overlay pointer passthrough; without them, the lock
+  preview refuses to open and screenshots/live drawing still work, but clicks
+  cannot pass through the live annotation overlay. The helper also uses Qt 6
   Wayland client development files and `wayland-client` headers for the
   compositor-confirmed frame barrier used by live annotation zoom snapshots.
   If a compositor surface callback cannot be requested at runtime, zoom falls
@@ -389,7 +546,7 @@ relative (`:set nu relativenumber`).
   user service through `systemctl --user` after confirmation. Without
   WirePlumber or a working systemd user service, regular volume controls
   continue to work, but the connection rule is unavailable.
-- **Neovim Notes backend (optional dependencies):**
+- **Neovim backend (optional dependencies):**
   - `nvim` (Neovim executable) runs as a headless embedded child process.
   - Python 3 runs the repository's `Services/NotesNvimBridge.py` adapter.
   - The Python `pynvim` package connects the adapter to Neovim's embedded RPC
@@ -406,9 +563,30 @@ relative (`:set nu relativenumber`).
     including buffer navigation. Input and state snapshots use separate
     Neovim RPC connections so pending multi-key commands do not block later
     keystrokes. Neovim's own UI is not rendered.
+  - The launcher can use the same optional Neovim/Python/`pynvim` dependencies
+    for its single-line editor. It starts a separate clean, temporary instance
+    and does not reuse Notes or lock-screen buffers; without the backend, the
+    launcher uses Qt Quick text input.
+  - The lock screen can also use this Neovim/Python/`pynvim` setup for password
+    input. It starts a separate clean, temporary Neovim instance with file
+    writes, swap files, undo files, and persistent history disabled; it never
+    reuses a Notes buffer. Neovim 0.13+'s built-in multicursors and macros work
+    in the single-line field; the lock surface renders extra cursors and shows
+    the active macro register. Neovim command/search lines and their cursor are
+    rendered by the lock surface, with command text concealed along with the
+    password. Enter unlocks from Neovim normal and insert modes; in command
+    and search lines it is sent to Neovim. Shell, Lua, file, system clipboard,
+    and other unsafe Ex commands are blocked, while single-line editing
+    commands and substitutions without expression or newline replacements
+    remain available.
+    In-memory undo is available, but submitting a password clears the buffer,
+    multicursors, registers, and undo history. If the optional backend is
+    unavailable, lock input falls back to Qt Quick's built-in password field
+    so the session can still be unlocked.
   - MyQuickshell does not vendor Neovim, Python, or `pynvim`. If Neovim, Python,
-    `pynvim`, or backend startup is unavailable, the Notes overlay falls back
-    to the built-in Qt Quick `TextArea` editor.
+    `pynvim`, or backend startup is unavailable, Notes uses the built-in Qt
+    Quick `TextArea`, the launcher uses Qt Quick text input, and the lock screen
+    uses its built-in password field.
 - **Notes file chooser (optional):** Qt tries Zenity with
   `GTK_USE_PORTAL=1` first so GTK requests the desktop's default file chooser
   through `xdg-desktop-portal` when available. If that fails or is unavailable,
@@ -445,6 +623,7 @@ Copyright (C) 2026 mmj2023
 cc -o myqs_nob nob.c # bootstrap the C build driver once
 ./myqs_nob run       # foreground
 ./myqs_nob run-detach # background (daemonized)
+./myqs_nob --debug lock-preview # toggle the non-locking lock-screen preview
 ./myqs_nob stop      # stop instances launched from this project
 ./myqs_nob log       # follow project logs and print instance IDs
 ```

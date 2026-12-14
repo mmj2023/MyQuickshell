@@ -94,7 +94,7 @@ Architecture follows a **hybrid** model:
       `onlyMenu` handling; hover/pressed states.
 - [ ] (Stretch) overflow popup when too many items — keep simple first.
 
-## Phase 4 — Omarchy-style data-driven launcher
+## Phase 4 — Universal launcher
 
 - [ ] `Modals/Launcher/` — one modal surface: `PanelWindow` overlay (like
       omarchy `Menu.qml`) inside a DMS-spotlight-style centered card.
@@ -123,3 +123,45 @@ Architecture follows a **hybrid** model:
       `SettingsToggleRow` pattern, settings search.
 - [ ] Dock, control center, notifications, OSD, lock modules.
 - [ ] Plugins system (DMS `PLUGINS/`).
+
+## Launcher feature analysis — expanded implementation backlog
+
+The launcher is an in-shell, data-driven surface, not a Walker process wrapper.
+Keep providers lazy and bounded; treat external launchers as feature references,
+not dependencies or promises of exact API compatibility.
+
+| Reference | Features to adopt |
+| --- | --- |
+| [Omarchy menu](https://github.com/omacom/omarchy/blob/v4-6-1/docs/menu.md) | JSONC menu tree, searchable actions, aliases/descriptions, submenu navigation, guards, lazy providers, and user overrides. |
+| [Walker](https://walkerlauncher.com/docs/providers) | Provider prefixes, desktop keywords/actions, usage-aware app ranking, command history, files, web search, calculator, clipboard, symbols, and custom menus. |
+| [Dux / DankMaterialShell](https://duxlabs.dev/docs/1.6/dankmaterialshell/plugins-overview) | Lightweight launcher extensions contributing searchable items through a trigger and execute contract. |
+| [KRunner](https://userbase.kde.org/Plasma/Krunner) | App and command launching, recent-result recall, calculator/unit conversion, and task-oriented runners. Its command runner itself does not provide completion. |
+| [PowerToys Run](https://learn.microsoft.com/en-us/windows/powertoys/run) | Direct-activation providers, app/file/window search, command and URI execution, calculator, time/date, conversions, hashes, web search, and cross-provider history. |
+| [Raycast](https://manual.raycast.com/search-bar) | Inline autocomplete, extension commands, quick actions, clipboard/snippet workflows, and discoverable command affordances. |
+| [Alfred](https://www.alfredapp.com/help/workflows/) | Workflow composition, keyword-triggered actions, file navigation, and reusable automation. |
+
+### Remaining requirements
+
+- [ ] Unified, scored results for applications and desktop actions, shell
+      commands, current windows, settings, and menu actions.
+- [ ] Provider modes: normal search, `>` shell, `=` calculator, `@` web, `/`
+      file search, and `?` settings; providers stay lazy and bounded.
+- [ ] JSONC user menu overlay with checked/disabled/conditional states,
+      keyboard drilldown, and actionable parse errors.
+- [ ] Persistent bounded history, history suggestions, and shell
+      command-name completion.
+- [ ] Safe calculator (never evaluate arbitrary input as JavaScript);
+      cancellable file search with a graceful slow fallback.
+- [ ] Searchable access to every current Quick Settings panel and
+      SettingsData-backed option.
+- [ ] Optional clean headless Neovim line editor, with Qt text editing when
+      Neovim/Python/pynvim is unavailable.
+- [ ] Temporary Super+Space takeover, restoring the previous Lua binding on
+      disable and shell exit; provide manual invocation/config example and
+      status in Quick Settings/Diagnostics.
+- [ ] Clipboard history, snippets, bookmarks, URI/web search, app
+      frecency/pinning, and optional terminal mode.
+- [ ] Installable user plugins with a stable manifest/trigger/result/execute
+      contract; do not evaluate arbitrary provider guards per keystroke.
+- [ ] Focused tests for matching, JSONC, provider routing, completion/history,
+      binding restoration, and the no-Neovim fallback.
