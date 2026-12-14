@@ -75,6 +75,7 @@ Item {
     { separator: true },
     { label: qsTr("Change Wallpaper"), action: "wallpaper", enabled: true },
     { label: qsTr("Wallpaper Switcher"), action: "wallpaper-switcher", enabled: true },
+    { label: qsTr("Desktop Widgets"), action: "desktop-widgets", enabled: true },
     { label: qsTr("Take Screenshot"), action: "screenshot", enabled: true }
   ]
   readonly property var itemMenuEntries: {
@@ -672,6 +673,10 @@ Item {
     case "wallpaper-switcher":
       DesktopService.closeContextMenu()
       WallpaperService.openSwitcher(root.targetScreen)
+      break
+    case "desktop-widgets":
+      DesktopService.closeContextMenu()
+      DesktopWidgetRegistry.editing = true
       break
     case "screenshot":
       DesktopService.closeContextMenu()

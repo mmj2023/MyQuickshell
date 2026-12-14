@@ -1,3 +1,8 @@
 module qs.Modules.Desktop
 DesktopSurface 1.0 DesktopSurface.qml
 DesktopItemDialog 1.0 DesktopItemDialog.qml
+DesktopWidgetItem 1.0 DesktopWidgetItem.qml
+DesktopWidgetSurface 1.0 DesktopWidgetSurface.qml
+DesktopWidgetsManager 1.0 DesktopWidgetsManager.qml
+ClockWidget 1.0 ClockWidget.qml
+SystemInfoWidget 1.0 SystemInfoWidget.qml
