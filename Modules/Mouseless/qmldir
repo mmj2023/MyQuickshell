@@ -1,0 +1,2 @@
+module qs.Modules.Mouseless
+MouselessManager 1.0 MouselessManager.qml
