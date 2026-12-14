@@ -876,6 +876,466 @@ def cleanup():
             print(f"Neovim temporary directory cleanup failed: {error}", file=sys.stderr)
 
 
+def run_lock_input_bridge():
+    global socket_directory, socket_path, input_nvim, nvim
+    snapshot_thread = None
+
+    def configure_lock_input():
+        nvim.exec_lua("""
+            local silent_noremap = { noremap = true, silent = true }
+            local noop_keys = {
+                { { "n", "x" }, "!" },
+                { { "n", "x" }, "g!" },
+                { { "n", "x", "o" }, '"+"' },
+                { { "n", "x", "o" }, '"*' },
+                { { "n" }, "o" },
+                { { "n" }, "O" },
+                { { "n" }, "gf" },
+                { { "n" }, "gF" },
+                { { "n" }, "gx" },
+                { { "n" }, "g]" },
+                { { "n" }, "<C-]>" },
+                { { "n" }, "<C-w>]" },
+                { { "n" }, "gQ" },
+                { { "n" }, "K" },
+                { { "n" }, "q:" },
+                { { "n" }, "q/" },
+                { { "n" }, "q?" },
+                { { "n" }, "<C-w>f" },
+                { { "n" }, "<C-w>F" },
+                { { "i" }, "<C-v>" },
+                { { "i" }, "<C-q>" },
+                { { "i" }, "<C-r>+" },
+                { { "i" }, "<C-r>*" },
+                { { "i" }, "<C-x><C-f>" },
+                { { "i" }, "<CR>" },
+                { { "i" }, "<C-j>" },
+                { { "i" }, "<C-m>" },
+                { { "c" }, "<C-f>" },
+                { { "c" }, "<C-x><C-f>" },
+                { { "c" }, "<Tab>" },
+            }
+            for _, item in ipairs(noop_keys) do
+                vim.keymap.set(item[1], item[2], "<Nop>", silent_noremap)
+            end
+
+            vim.g.myqs_lock_command_message = ""
+            vim.api.nvim_create_autocmd("CmdlineEnter", {
+                callback = function()
+                    vim.g.myqs_lock_command_message = ""
+                end,
+            })
+
+            local safe_commands = {
+                d = true, delete = true,
+                j = true, join = true,
+                red = true, redo = true,
+                sort = true,
+                u = true, undo = true,
+                y = true, yank = true,
+            }
+            local function safe_substitute(command_line, parsed)
+                if parsed.cmd ~= "substitute" and parsed.cmd ~= "smagic"
+                    and parsed.cmd ~= "snomagic" then
+                    return false
+                end
+                local escape = string.char(92)
+                return not command_line:find("|", 1, true)
+                    and not command_line:find(escape .. "=", 1, true)
+                    and not command_line:find(escape .. "r", 1, true)
+                    and not command_line:find(escape .. "n", 1, true)
+            end
+            vim.keymap.set("c", "<CR>", function()
+                local kind = vim.fn.getcmdtype()
+                if kind == "/" or kind == "?" then
+                    vim.g.myqs_lock_command_message = ""
+                    return "<CR>"
+                end
+                if kind == ":" then
+                    local command_line = vim.fn.getcmdline()
+                    local ok, parsed = pcall(vim.api.nvim_parse_cmd, command_line, {})
+                    local command = ok and parsed.cmd or ""
+                    local mods = ok and parsed.mods or {}
+                    local filter = mods.filter or {}
+                    local has_modifiers = mods.browse or mods.noautocmd
+                        or mods.lockmarks or mods.vertical or mods.keeppatterns
+                        or mods.keepmarks or filter.pattern ~= "" or filter.force
+                        or mods.confirm or mods.noswapfile or mods.keepalt
+                        or mods.split ~= "" or mods.hide or mods.emsg_silent
+                        or mods.horizontal or mods.keepjumps or mods.unsilent
+                        or mods.verbose >= 0 or mods.silent or mods.tab >= 0
+                        or mods.sandbox
+                    local safe = ok and (
+                        safe_commands[command]
+                        or safe_substitute(command_line, parsed)
+                    )
+                    safe = safe
+                        and not parsed.bang
+                        and parsed.nextcmd == ""
+                        and not has_modifiers
+                    if safe then
+                        vim.g.myqs_lock_command_message = ""
+                        return "<CR>"
+                    end
+                end
+                vim.g.myqs_lock_command_message =
+                    "This command is unavailable on the lock screen."
+                return "<C-c>"
+            end, { expr = true, replace_keycodes = true, silent = true })
+        """)
+
+    def emit_lock_snapshot(request_id):
+        buffer = nvim.current.buffer
+        text = "\n".join(buffer[:])
+        row, byte_column = nvim.current.window.cursor
+        line = buffer[row - 1]
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", errors="ignore")
+        mode = nvim.eval("mode(1)")
+        command_type = nvim.eval("getcmdtype()") if mode.startswith("c") else ""
+        command_line = nvim.eval("getcmdline()") if mode.startswith("c") else ""
+        command_position = (
+            max(0, int(nvim.eval("getcmdpos()")) - 1)
+            if mode.startswith("c") else 0
+        )
+        namespaces = nvim.api.get_namespaces()
+        visual = mode.startswith(("v", "V")) or mode == "\x16"
+        selections = multicursor_selections(
+            nvim, buffer.number, visual_kind(mode) if visual else None,
+            namespaces,
+        )
+        if not selections and visual:
+            selections = visual_selection(nvim, buffer, mode, row, byte_column)
+        emit({
+            "type": "snapshot",
+            "id": request_id,
+            "text": text,
+            "cursor": byte_column_to_character(line, byte_column),
+            "mode": mode,
+            "command_type": command_type,
+            "command_line": command_line,
+            "command_position": byte_column_to_character(
+                command_line, command_position
+            ),
+            "command_message": nvim.eval(
+                "get(g:, 'myqs_lock_command_message', '')"
+            ),
+            "cursors": multicursor_positions(
+                nvim, buffer, mode, row, byte_column, namespaces
+            ),
+            "selections": selections,
+            "recording_register": nvim.call("reg_recording"),
+        })
+
+    def run_lock_snapshot_worker():
+        while True:
+            task = snapshot_tasks.get()
+            if task is None:
+                return
+            operation, request = task
+            request_id = request.get("id")
+            try:
+                if operation == "clear":
+                    if nvim.call("reg_recording"):
+                        nvim.input("<Esc>")
+                        nvim.call("feedkeys", "q", "xt")
+                    nvim.input("<Esc><C-l>i<Esc>")
+                    buffer = nvim.current.buffer
+                    buffer.options["undolevels"] = -1
+                    buffer[:] = [""]
+                    buffer.options["undolevels"] = 1000
+                    for register in "abcdefghijklmnopqrstuvwxyz0123456789-\"":
+                        nvim.call("setreg", register, "")
+                    nvim.current.window.cursor = (1, 0)
+                    if not nvim.eval('mode(1)').startswith("i"):
+                        nvim.input("i")
+                elif operation == "set_cursor":
+                    line = nvim.current.buffer[0]
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8", errors="ignore")
+                    column = max(0, min(int(request["column"]), len(line)))
+                    byte_column = len(line[:column].encode("utf-8"))
+                    nvim.current.window.cursor = (1, byte_column)
+                elif operation not in {"input", "sync"}:
+                    raise ValueError(f"Unknown lock input operation: {operation}")
+                emit_lock_snapshot(request_id)
+            except Exception as error:
+                emit({
+                    "type": "error",
+                    "id": request_id,
+                    "message": "Neovim password input operation failed.",
+                })
+
+    try:
+        import pynvim
+
+        socket_directory = tempfile.mkdtemp(prefix="myqs-lock-nvim-")
+        socket_path = os.path.join(socket_directory, "nvim.sock")
+        input_nvim = pynvim.attach(
+            "child",
+            argv=[
+                "nvim", "--clean", "--embed", "--headless",
+                "--listen", socket_path,
+            ],
+        )
+        for _ in range(100):
+            if os.path.exists(socket_path):
+                break
+            time.sleep(0.01)
+        else:
+            raise RuntimeError("Neovim RPC socket did not start.")
+        nvim = pynvim.attach("socket", path=socket_path)
+        nvim.options["shadafile"] = "NONE"
+        nvim.options["undofile"] = False
+        nvim.options["backup"] = False
+        nvim.options["writebackup"] = False
+        nvim.options["clipboard"] = ""
+        buffer = nvim.current.buffer
+        buffer.options["buftype"] = "nofile"
+        buffer.options["bufhidden"] = "wipe"
+        buffer.options["swapfile"] = False
+        buffer.options["undolevels"] = 1000
+        buffer.options["modeline"] = False
+        buffer.options["endofline"] = False
+        buffer.options["fixendofline"] = False
+        buffer[:] = [""]
+        nvim.current.window.cursor = (1, 0)
+        configure_lock_input()
+        input_nvim.input("i")
+        snapshot_thread = threading.Thread(
+            target=run_lock_snapshot_worker, daemon=True
+        )
+        snapshot_thread.start()
+        install_term_handler()
+        emit({"type": "ready"})
+    except Exception as error:
+        emit({"type": "unavailable", "message": str(error)})
+        snapshot_tasks.put(None)
+        if snapshot_thread is not None:
+            snapshot_thread.join(timeout=1)
+        cleanup()
+        return
+
+    try:
+        for line in sys.stdin:
+            request = {}
+            try:
+                request = json.loads(line)
+                operation = request.get("operation")
+                if operation == "input":
+                    keys = request.get("keys")
+                    if not isinstance(keys, str) or not keys or len(keys) > 256:
+                        raise ValueError("Invalid lock input.")
+                    if keys in {"<BS>", "<Del>", "<Left>", "<Right>", "<Home>", "<End>"}:
+                        pass
+                    elif any(ord(character) < 32 or ord(character) == 127 for character in keys):
+                        raise ValueError("Invalid lock input.")
+                    input_nvim.input(keys)
+                elif operation not in {"clear", "set_cursor", "sync"}:
+                    raise ValueError(f"Unknown lock input operation: {operation}")
+                snapshot_tasks.put((operation, request))
+            except Exception as error:
+                emit({
+                    "type": "error",
+                    "id": request.get("id"),
+                    "message": "Invalid Neovim password input request.",
+                })
+    finally:
+        snapshot_tasks.put(None)
+        if snapshot_thread is not None:
+            snapshot_thread.join(timeout=1)
+        cleanup()
+
+
+def run_launcher_input_bridge():
+    global socket_directory, socket_path, input_nvim, nvim
+    snapshot_thread = None
+
+    def emit_launcher_snapshot(request_id):
+        buffer = nvim.current.buffer
+        if len(buffer) > 1:
+            text = " ".join(buffer_line(buffer, row) for row in range(len(buffer)))
+            buffer[:] = [text]
+            nvim.current.window.cursor = (1, len(text.encode("utf-8")))
+        line = buffer_line(buffer, 0)
+        row, byte_column = nvim.current.window.cursor
+        mode = nvim.eval("mode(1)")
+        selection_start = -1
+        selection_end = -1
+        if mode.startswith(("v", "V")) or mode == "\x16":
+            selections = visual_selection(
+                nvim, buffer, mode, row, byte_column
+            )
+            if selections:
+                selection_start = selections[0]["start_column"]
+                selection_end = selections[-1]["end_column"]
+        emit({
+            "type": "snapshot",
+            "id": request_id,
+            "text": buffer_line(buffer, 0),
+            "cursor": byte_column_to_character(line, byte_column),
+            "mode": mode,
+            "selection_start": selection_start,
+            "selection_end": selection_end,
+        })
+
+    def run_launcher_snapshot_worker():
+        while True:
+            task = snapshot_tasks.get()
+            if task is None:
+                return
+            operation, request = task
+            request_id = request.get("id")
+            try:
+                buffer = nvim.current.buffer
+                if operation == "replace":
+                    text = request.get("text", "")
+                    if not isinstance(text, str) or "\n" in text or "\r" in text:
+                        raise ValueError("The launcher editor accepts one line.")
+                    if not nvim.eval("mode(1)").startswith("i"):
+                        nvim.input("<Esc>")
+                    buffer[:] = [text]
+                    column = max(0, min(
+                        int(request.get("cursor", len(text))), len(text)
+                    ))
+                    byte_column = len(text[:column].encode("utf-8"))
+                    nvim.current.window.cursor = (1, byte_column)
+                    if not nvim.eval("mode(1)").startswith("i"):
+                        input_nvim.input("i")
+                elif operation == "set_cursor":
+                    mode = nvim.eval("mode(1)")
+                    if mode.startswith(("v", "V")) or mode == "\x16":
+                        nvim.input("<Esc>")
+                    line = buffer_line(buffer, 0)
+                    column = max(0, min(int(request.get("column", 0)),
+                                        len(line)))
+                    nvim.current.window.cursor = (
+                        1, len(line[:column].encode("utf-8"))
+                    )
+                elif operation == "set_selection":
+                    line = buffer_line(buffer, 0)
+                    anchor = max(
+                        0, min(int(request.get("anchor", 0)), len(line))
+                    )
+                    cursor = max(
+                        0, min(int(request.get("cursor", anchor)), len(line))
+                    )
+                    if cursor != anchor:
+                        nvim.input("<Esc>")
+                        if cursor > anchor:
+                            visual_anchor = anchor
+                            visual_cursor = cursor - 1
+                        else:
+                            visual_anchor = max(0, anchor - 1)
+                            visual_cursor = cursor
+                        nvim.current.window.cursor = (
+                            1, len(line[:visual_anchor].encode("utf-8"))
+                        )
+                        nvim.command("normal! v")
+                        nvim.current.window.cursor = (
+                            1, len(line[:visual_cursor].encode("utf-8"))
+                        )
+                    else:
+                        if nvim.eval("mode(1)").startswith(("v", "V")):
+                            nvim.input("<Esc>")
+                        nvim.current.window.cursor = (
+                            1, len(line[:cursor].encode("utf-8"))
+                        )
+                elif operation not in {"input", "sync"}:
+                    raise ValueError(f"Unknown launcher input operation: {operation}")
+                emit_launcher_snapshot(request_id)
+            except Exception as error:
+                emit({
+                    "type": "error",
+                    "id": request_id,
+                    "message": str(error),
+                })
+
+    try:
+        import pynvim
+
+        socket_directory = tempfile.mkdtemp(prefix="myqs-launcher-nvim-")
+        socket_path = os.path.join(socket_directory, "nvim.sock")
+        input_nvim = pynvim.attach(
+            "child",
+            argv=[
+                "nvim", "--clean", "--embed", "--headless",
+                "--listen", socket_path,
+            ],
+        )
+        for _ in range(100):
+            if os.path.exists(socket_path):
+                break
+            time.sleep(0.01)
+        else:
+            raise RuntimeError("Neovim RPC socket did not start.")
+        nvim = pynvim.attach("socket", path=socket_path)
+        nvim.options["shadafile"] = "NONE"
+        nvim.options["undofile"] = False
+        nvim.options["backup"] = False
+        nvim.options["writebackup"] = False
+        nvim.options["clipboard"] = ""
+        buffer = nvim.current.buffer
+        buffer.options["buftype"] = "nofile"
+        buffer.options["bufhidden"] = "wipe"
+        buffer.options["swapfile"] = False
+        buffer.options["modeline"] = False
+        buffer.options["endofline"] = False
+        buffer.options["fixendofline"] = False
+        buffer[:] = [""]
+        nvim.current.window.cursor = (1, 0)
+        input_nvim.input("i")
+        snapshot_thread = threading.Thread(
+            target=run_launcher_snapshot_worker, daemon=True
+        )
+        snapshot_thread.start()
+        install_term_handler()
+        emit({"type": "ready"})
+    except Exception as error:
+        emit({"type": "unavailable", "message": str(error)})
+        snapshot_tasks.put(None)
+        if snapshot_thread is not None:
+            snapshot_thread.join(timeout=1)
+        cleanup()
+        return
+
+    try:
+        for line in sys.stdin:
+            request = {}
+            try:
+                request = json.loads(line)
+                operation = request.get("operation")
+                if operation == "input":
+                    keys = request.get("keys")
+                    if not isinstance(keys, str) or not keys or len(keys) > 256:
+                        raise ValueError("Invalid launcher input.")
+                    input_nvim.input(keys)
+                elif operation not in {"replace", "set_cursor", "set_selection", "sync"}:
+                    raise ValueError(f"Unknown launcher input operation: {operation}")
+                snapshot_tasks.put((operation, request))
+            except Exception as error:
+                emit({
+                    "type": "error",
+                    "id": request.get("id"),
+                    "message": str(error),
+                })
+    finally:
+        snapshot_tasks.put(None)
+        if snapshot_thread is not None:
+            snapshot_thread.join(timeout=1)
+        cleanup()
+
+
+if "--launcher-input" in sys.argv:
+    run_launcher_input_bridge()
+    sys.exit(0)
+
+
+if "--lock-input" in sys.argv:
+    run_lock_input_bridge()
+    sys.exit(0)
+
+
 try:
     import pynvim
 

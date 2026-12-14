@@ -94,7 +94,7 @@ BasePill {
       event.accepted = true
       return
     }
-    const keys = root.keyForNvim(event)
+    const keys = NotesService.keyForNvim(event)
     if (keys) {
       if (keys === "<Tab>" || keys === "<S-Tab>") {
         const query = NotesService.nvimCompletionVisible
@@ -106,66 +106,6 @@ BasePill {
       }
     }
     event.accepted = true
-  }
-
-  function keyForNvim(event) {
-    const specialKeys = {}
-    specialKeys[Qt.Key_Escape] = "Esc"
-    specialKeys[Qt.Key_Return] = "CR"
-    specialKeys[Qt.Key_Enter] = "CR"
-    specialKeys[Qt.Key_Backspace] = "BS"
-    specialKeys[Qt.Key_Delete] = "Del"
-    specialKeys[Qt.Key_Tab] = "Tab"
-    specialKeys[Qt.Key_Backtab] = "S-Tab"
-    specialKeys[Qt.Key_Left] = "Left"
-    specialKeys[Qt.Key_Right] = "Right"
-    specialKeys[Qt.Key_Up] = "Up"
-    specialKeys[Qt.Key_Down] = "Down"
-    specialKeys[Qt.Key_Home] = "Home"
-    specialKeys[Qt.Key_End] = "End"
-    specialKeys[Qt.Key_PageUp] = "PageUp"
-    specialKeys[Qt.Key_PageDown] = "PageDown"
-    specialKeys[Qt.Key_Insert] = "Insert"
-    specialKeys[Qt.Key_Space] = "Space"
-    if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F12)
-      specialKeys[event.key] = "F" + (event.key - Qt.Key_F1 + 1)
-
-    const keyName = specialKeys[event.key]
-    const modifiers = event.modifiers
-    const control = (modifiers & Qt.ControlModifier) !== 0
-    const alt = (modifiers & Qt.AltModifier) !== 0
-    const shift = (modifiers & Qt.ShiftModifier) !== 0
-
-    if (keyName) {
-      if ((keyName === "Tab" || keyName === "S-Tab") && shift && !control && !alt)
-        return "<S-Tab>"
-      if (keyName === "S-Tab" && !control && !alt)
-        return "<S-Tab>"
-      const prefixes = []
-      if (control) prefixes.push("C")
-      if (alt) prefixes.push("A")
-      if (shift && keyName.length > 1) prefixes.push("S")
-      return "<" + prefixes.concat(keyName).join("-") + ">"
-    }
-
-    if (control || alt) {
-      let character = ""
-      if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z)
-        character = String.fromCharCode(event.key).toLowerCase()
-      else if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9)
-        character = String.fromCharCode(event.key)
-      else
-        character = event.text
-      if (!character)
-        return ""
-      const prefixes = []
-      if (control) prefixes.push("C")
-      if (alt) prefixes.push("A")
-      if (shift) prefixes.push("S")
-      return "<" + prefixes.concat(character).join("-") + ">"
-    }
-
-    return event.text || ""
   }
 
   function handleEditorKey(event) {
@@ -220,7 +160,7 @@ BasePill {
     }
 
     if (NotesService.nvimAvailable) {
-      const keys = root.keyForNvim(event)
+      const keys = NotesService.keyForNvim(event)
       if (keys) {
         NotesService.sendNvimInput(keys)
         event.accepted = true
