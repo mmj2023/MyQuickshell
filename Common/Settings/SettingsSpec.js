@@ -38,9 +38,13 @@ var SPEC = {
     notificationSoundsEnabled: { def: true },
     notificationFocusTmuxFallback: { def: true },
     notificationToastsOverFullscreen: { def: false },
+    lockScreenBlurEnabled: { def: true },
+    lockScreenContentSafeBlur: { def: true },
+    lockScreenBackgroundSource: { def: "screen" },
     lockScreenShowDate: { def: true },
     lockScreenShowMediaPlayer: { def: true },
     lockScreenShowNotificationCount: { def: false },
+    lockScreenShowAccessoryBatteryNames: { def: true },
     notificationHistory: { def: [] },
     calendarEvents: { def: [] },
     pomodoroWorkMinutes: { def: 25 },
@@ -55,6 +59,14 @@ var SPEC = {
     // ---- launcher ----------------------------------------------------------
     launcherLogoMode: { def: "os" },
     launcherLogoColorOverride: { def: "primary" },
+    launcherAutoBindingEnabled: { def: true },
+    launcherShortcut: { def: "SUPER + SPACE" },
+    launcherShowHistory: { def: false },
+    launcherHistoryOnlyWhenAmbiguous: { def: true },
+    launcherBlurHistoryResults: { def: true },
+    launcherFileSearchEnabled: { def: false },
+    launcherWebSearchProvider: { def: "searxng" },
+    launcherSearxngUrl: { def: "http://127.0.0.1:6060" },
 
     // ---- bar layout --------------------------------------------------------
     barLeftWidgets: {
@@ -107,6 +119,28 @@ var SPEC = {
     desktopIconTheme: { def: "system" },
     desktopIconsVisible: { def: true },
     desktopIconPositions: { def: {} },
+    desktopWidgetInstances: {
+        def: [
+            {
+                id: "dw_clock",
+                widgetType: "clock",
+                name: "Clock",
+                enabled: true,
+                config: { x: 0.18, y: 0.14, width: 0.19, height: 0.32, clickThrough: true }
+            },
+            {
+                id: "dw_systemInfo",
+                widgetType: "systemInfo",
+                name: "System Info",
+                enabled: true,
+                config: {
+                    x: 0.20, y: 0.50, width: 0.76, height: 0.48,
+                    clickThrough: true, command: "fastfetch",
+                    intervalSeconds: 60, maxRuns: 0
+                }
+            }
+        ]
+    },
     desktopPointerTarget: { def: "desktop" },
     wallpaperShortcut: { def: "" },
     screenshotDirectory: { def: "" },

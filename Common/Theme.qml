@@ -160,6 +160,7 @@ Singleton {
   readonly property color tertiaryContainer: currentThemeData.tertiaryContainer
   readonly property color error: currentThemeData.error
   readonly property color warning: currentThemeData.warning
+  readonly property color success: currentThemeData.success
 
   readonly property color surface: currentThemeData.surface
   readonly property color surfaceText: currentThemeData.surfaceText

@@ -56,9 +56,13 @@ Singleton {
   property bool notificationSoundsEnabled: true
   property bool notificationFocusTmuxFallback: true
   property bool notificationToastsOverFullscreen: false
+  property bool lockScreenBlurEnabled: true
+  property bool lockScreenContentSafeBlur: true
+  property string lockScreenBackgroundSource: "screen"
   property bool lockScreenShowDate: true
   property bool lockScreenShowMediaPlayer: true
   property bool lockScreenShowNotificationCount: false
+  property bool lockScreenShowAccessoryBatteryNames: true
   property var notificationHistory: Util.cloneDef(Spec.SPEC["notificationHistory"].def)
   property var calendarEvents: []
   property int pomodoroWorkMinutes: 25
@@ -69,6 +73,14 @@ Singleton {
   property int dockIconSize: 45
   property string launcherLogoMode: "os"
   property string launcherLogoColorOverride: "primary"
+  property bool launcherAutoBindingEnabled: true
+  property string launcherShortcut: "SUPER + SPACE"
+  property bool launcherShowHistory: false
+  property bool launcherHistoryOnlyWhenAmbiguous: true
+  property bool launcherBlurHistoryResults: true
+  property bool launcherFileSearchEnabled: false
+  property string launcherWebSearchProvider: "searxng"
+  property string launcherSearxngUrl: "http://127.0.0.1:6060"
   property var barLeftWidgets: Util.cloneDef(Spec.SPEC["barLeftWidgets"].def)
   property var barCenterWidgets: Util.cloneDef(Spec.SPEC["barCenterWidgets"].def)
   property var barRightWidgets: Util.cloneDef(Spec.SPEC["barRightWidgets"].def)
@@ -91,6 +103,7 @@ Singleton {
   property string desktopIconTheme: "system"
   property bool desktopIconsVisible: true
   property var desktopIconPositions: ({})
+  property var desktopWidgetInstances: Util.cloneDef(Spec.SPEC["desktopWidgetInstances"].def)
   property string desktopPointerTarget: "desktop"
   property string wallpaperShortcut: ""
   property string screenshotDirectory: ""
@@ -146,6 +159,46 @@ Singleton {
   function showTrayId(trayId) {
     if (!trayId) return
     set("hiddenTrayIds", hiddenTrayIds.filter(function(id) { return id !== trayId }))
+  }
+
+  function createDesktopWidgetInstance(widgetType, name, config) {
+    const instance = {
+      id: "dw_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10),
+      widgetType: widgetType,
+      name: name || widgetType,
+      enabled: true,
+      config: JSON.parse(JSON.stringify(config || ({})))
+    }
+    desktopWidgetInstances = (desktopWidgetInstances || []).concat([instance])
+    saveSettings()
+    return instance
+  }
+
+  function updateDesktopWidgetInstance(instanceId, updates) {
+    const instances = JSON.parse(JSON.stringify(desktopWidgetInstances || []))
+    const index = instances.findIndex(instance => instance.id === instanceId)
+    if (index < 0)
+      return
+    Object.assign(instances[index], updates)
+    desktopWidgetInstances = instances
+    saveSettings()
+  }
+
+  function updateDesktopWidgetInstanceConfig(instanceId, updates) {
+    const instances = JSON.parse(JSON.stringify(desktopWidgetInstances || []))
+    const index = instances.findIndex(instance => instance.id === instanceId)
+    if (index < 0)
+      return
+    instances[index].config = Object.assign({}, instances[index].config || {}, updates)
+    desktopWidgetInstances = instances
+    saveSettings()
+  }
+
+  function removeDesktopWidgetInstance(instanceId) {
+    desktopWidgetInstances = (desktopWidgetInstances || []).filter(
+      instance => instance.id !== instanceId
+    )
+    saveSettings()
   }
 
   function isTrayHidden(trayId) {

@@ -6,7 +6,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (foldM)
 import qualified Data.ByteString.Char8 as ByteString
 import Data.Char (isDigit, isSpace)
-import Data.List (foldl', isPrefixOf)
+import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
 import System.Directory (listDirectory)
 import System.Environment (getArgs)

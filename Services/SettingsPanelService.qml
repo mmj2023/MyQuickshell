@@ -7,6 +7,8 @@ import qs.Common
 QtObject {
   id: root
 
+  signal openRequested(string monitorName)
+
   property var brightnessDevices: []
   readonly property bool brightnessAvailable: brightnessDevices.length > 0
   property var brightnessWriteQueue: []

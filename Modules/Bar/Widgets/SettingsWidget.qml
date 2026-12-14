@@ -126,6 +126,12 @@ BasePill {
 
   readonly property var activeSink: Pipewire.defaultAudioSink
   readonly property var activeSource: Pipewire.defaultAudioSource
+  readonly property string manualLauncherBindExample: {
+    const command = "qs -p " + root.shellQuote(Quickshell.shellDir)
+      + " ipc call launcher toggle"
+    return 'hl.bind("SUPER + space", hl.dsp.exec_cmd('
+      + JSON.stringify(command) + "))"
+  }
   readonly property bool audioReady: !!root.activeSink && root.activeSink.ready && !!root.activeSink.audio
   readonly property string connectionName: {
     const connected = root.networks.find(network => network.connected)
@@ -136,6 +142,16 @@ BasePill {
     if (root.wiredDevice && root.wiredDevice.connected)
       return "Ethernet"
     return "Not connected"
+  }
+
+  Connections {
+    target: SettingsPanelService
+    function onOpenRequested(monitorName) {
+      if (monitorName && root.parentScreen
+          && root.parentScreen.name !== monitorName)
+        return
+      root.openPanel()
+    }
   }
   readonly property var networkDetailRows: {
     const info = SettingsPanelService.networkInfo || {}
@@ -379,13 +395,13 @@ BasePill {
     }
   }
 
-  onClicked: {
-    if (!root.barWindow)
+  function shellQuote(value) {
+    return "'" + String(value).replace(/'/g, "'\\''") + "'"
+  }
+
+  function openPanel() {
+    if (!root.barWindow || root.panelOpen)
       return
-    if (root.panelOpen) {
-      root.panelOpen = false
-      return
-    }
     const point = root.mapToItem(root.barWindow.contentItem, 0, root.height)
     const width = Math.min(380, root.parentScreen ? root.parentScreen.width - 24 : 380)
     root.popupX = Math.round(Math.max(8, Math.min(
@@ -394,6 +410,27 @@ BasePill {
     )))
     root.popupY = Math.round(point.y + Theme.spaceXS)
     root.panelOpen = true
+  }
+
+  function openDesktopWidgetEditor(widgetType = "") {
+    if (widgetType && !DesktopWidgetRegistry.createInstance(widgetType)) {
+      console.warn("SettingsWidget: unable to add desktop widget", widgetType)
+      return
+    }
+    root.panelOpen = false
+    Qt.callLater(function() {
+      DesktopWidgetRegistry.editing = true
+    })
+  }
+
+  onClicked: {
+    if (!root.barWindow)
+      return
+    if (root.panelOpen) {
+      root.panelOpen = false
+      return
+    }
+    root.openPanel()
   }
 
   function openColorPicker() {
@@ -408,6 +445,12 @@ BasePill {
   }
 
   function shortcutPendingValue(shortcutId) {
+    if (shortcutId === "cursor-focus")
+      return CursorFocusService.shortcut
+    if (shortcutId === "mouseless")
+      return MouselessService.shortcut
+    if (shortcutId === "launcher")
+      return SettingsData.launcherShortcut || LauncherService.defaultShortcut
     if (MediaControlsService.definition(shortcutId))
       return MediaControlsService.shortcutPending(shortcutId)
     if (shortcutId === "wallpaper")
@@ -422,6 +465,12 @@ BasePill {
   }
 
   function shortcutStatusValue(shortcutId) {
+    if (shortcutId === "cursor-focus")
+      return CursorFocusService.shortcutStatus
+    if (shortcutId === "mouseless")
+      return MouselessService.shortcutStatus
+    if (shortcutId === "launcher")
+      return LauncherService.shortcutStatus
     if (MediaControlsService.definition(shortcutId))
       return MediaControlsService.shortcutStatus(shortcutId)
     if (shortcutId === "wallpaper")
@@ -436,6 +485,12 @@ BasePill {
   }
 
   function shortcutStatusIsError(shortcutId) {
+    if (shortcutId === "cursor-focus")
+      return CursorFocusService.shortcutStatusIsError
+    if (shortcutId === "mouseless")
+      return MouselessService.shortcutStatusIsError
+    if (shortcutId === "launcher")
+      return LauncherService.shortcutStatusIsError
     if (MediaControlsService.definition(shortcutId))
       return MediaControlsService.shortcutStatusIsError(shortcutId)
     if (shortcutId === "wallpaper")
@@ -450,6 +505,10 @@ BasePill {
   }
 
   function shortcutCaptureActive(shortcutId) {
+    if (shortcutId === "cursor-focus")
+      return false
+    if (shortcutId === "launcher")
+      return false
     if (MediaControlsService.definition(shortcutId))
       return MediaControlsService.shortcutCaptureActive
         && MediaControlsService.shortcutCaptureAction === shortcutId
@@ -467,6 +526,10 @@ BasePill {
   }
 
   function shortcutBusy(shortcutId) {
+    if (shortcutId === "cursor-focus")
+      return false
+    if (shortcutId === "launcher")
+      return LauncherService.shortcutBusy
     if (MediaControlsService.definition(shortcutId))
       return MediaControlsService.shortcutBusy()
     if (shortcutId === "wallpaper")
@@ -695,81 +758,222 @@ BasePill {
           }
         }
 
-        Rectangle {
+        Text {
           width: parent.width
-          height: lockScreenSettings.implicitHeight + Theme.spaceM * 2
-          radius: Theme.cornerRadius
-          color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
+          text: qsTr("Desktop Widgets")
+          color: Theme.widgetTextColor
+          font.family: Theme.fontFamily
+          font.pixelSize: Theme.fontSizeMedium
+          font.weight: Font.DemiBold
+        }
 
-          Column {
-            id: lockScreenSettings
-            anchors.fill: parent
-            anchors.margins: Theme.spaceM
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "widgets"
+          title: qsTr("Edit desktop widgets")
+          subtitle: qsTr("Add, move, resize, hide, or change widget input")
+          active: DesktopWidgetRegistry.editing
+          onClicked: root.openDesktopWidgetEditor()
+        }
+
+        Row {
+          width: parent.width
+          height: 58
+          spacing: Theme.spaceS
+
+          QuickSettingsTile {
+            width: (parent.width - parent.spacing) / 2
+            height: parent.height
+            iconName: "schedule"
+            title: qsTr("Add clock")
+            subtitle: qsTr("Add an analog clock")
+            onClicked: root.openDesktopWidgetEditor("clock")
+          }
+
+          QuickSettingsTile {
+            width: (parent.width - parent.spacing) / 2
+            height: parent.height
+            iconName: "monitoring"
+            title: qsTr("Add system info")
+            subtitle: qsTr("Add a system summary")
+            onClicked: root.openDesktopWidgetEditor("systemInfo")
+          }
+        }
+
+        Repeater {
+          model: SettingsData.desktopWidgetInstances
+
+          delegate: Column {
+            id: widgetRow
+            required property var modelData
+            width: settingsColumn.width
             spacing: Theme.spaceXS
 
-            Text {
-              text: "Lock screen"
-              color: Theme.surfaceText
-              font.family: Theme.fontFamily
-              font.pixelSize: Theme.fontSizeSmall
-              font.weight: Font.DemiBold
-            }
+            Row {
+              width: parent.width
+              height: 58
+              spacing: Theme.spaceXS
 
-            Repeater {
-              model: [
-                { key: "lockScreenShowDate", label: "Show date" },
-                { key: "lockScreenShowMediaPlayer", label: "Show media controls" },
-                { key: "lockScreenShowNotificationCount", label: "Show notification count" }
-              ]
+              QuickSettingsTile {
+                width: parent.width - Theme.spaceXL * 2 - parent.spacing
+                height: parent.height
+                iconName: widgetRow.modelData.widgetType === "clock"
+                  ? "schedule" : "monitoring"
+                title: widgetRow.modelData.name
+                subtitle: widgetRow.modelData.enabled === false
+                  ? qsTr("Hidden") : qsTr("Visible")
+                active: widgetRow.modelData.enabled !== false
+                onClicked: DesktopWidgetRegistry.setEnabled(
+                  widgetRow.modelData.id, widgetRow.modelData.enabled === false
+                )
+              }
 
-              delegate: Item {
-                id: lockSettingRow
-                required property var modelData
-                readonly property bool checked: SettingsData[modelData.key]
-                width: lockScreenSettings.width
-                height: Theme.spaceXL
+              Rectangle {
+                width: Theme.spaceXL * 2
+                height: parent.height
+                radius: Theme.cornerRadius
+                color: Theme.withAlpha(Theme.error, 0.16)
 
                 Text {
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: lockSettingRow.modelData.label
-                  color: Theme.surfaceText
+                  anchors.centerIn: parent
+                  text: qsTr("Remove")
+                  color: Theme.error
                   font.family: Theme.fontFamily
                   font.pixelSize: Theme.fontSizeSmall
                 }
 
-                Rectangle {
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Theme.spaceXL + Theme.spaceM
-                  height: Theme.spaceM
-                  radius: Theme.pillRadius
-                  color: lockSettingRow.checked
-                    ? Theme.primary : Theme.surfaceContainer
-                  border.width: 1
-                  border.color: lockSettingRow.checked
-                    ? Theme.primary : Theme.outlineVariant
-
-                  Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: lockSettingRow.checked
-                      ? parent.width - width - Theme.spaceXXS
-                      : Theme.spaceXXS
-                    width: Theme.spaceS
-                    height: Theme.spaceS
-                    radius: Theme.pillRadius
-                    color: lockSettingRow.checked
-                      ? Theme.primaryText : Theme.surfaceVariantText
-                  }
-                }
-
                 MouseArea {
                   anchors.fill: parent
-                  hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: SettingsData.set(
-                    lockSettingRow.modelData.key, !lockSettingRow.checked
+                  onClicked: DesktopWidgetRegistry.removeInstance(widgetRow.modelData.id)
+                }
+              }
+            }
+
+            Rectangle {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+              width: parent.width
+              height: Theme.spaceXL * 2
+              radius: Theme.cornerRadius
+              color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.55)
+
+              Row {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spaceS
+                anchors.rightMargin: Theme.spaceS
+                spacing: Theme.spaceS
+
+                Text {
+                  width: Theme.spaceXL * 4
+                  height: parent.height
+                  text: qsTr("Command")
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  verticalAlignment: Text.AlignVCenter
+                }
+
+                TextInput {
+                  width: parent.width - Theme.spaceXL * 4 - parent.spacing
+                  height: parent.height
+                  text: widgetRow.modelData.config && widgetRow.modelData.config.command
+                    ? widgetRow.modelData.config.command : "fastfetch"
+                  color: Theme.surfaceText
+                  selectionColor: Theme.withAlpha(Theme.primary, 0.35)
+                  selectedTextColor: Theme.surfaceText
+                  font.family: Theme.monoFontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  verticalAlignment: TextInput.AlignVCenter
+                  selectByMouse: true
+                  clip: true
+                  onEditingFinished: DesktopWidgetRegistry.updateConfig(
+                    widgetRow.modelData.id, { command: text.trim() }
                   )
+                }
+              }
+            }
+
+            Row {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+              width: parent.width
+              spacing: Theme.spaceXS
+
+              Repeater {
+                model: [
+                  {
+                    label: qsTr("Every (s)"),
+                    key: "intervalSeconds",
+                    fallback: "60",
+                    minimum: 1,
+                    maximum: 86400
+                  },
+                  {
+                    label: qsTr("Max runs (0 = unlimited)"),
+                    key: "maxRuns",
+                    fallback: "0",
+                    minimum: 0,
+                    maximum: 1000000
+                  }
+                ]
+
+                delegate: Rectangle {
+                  id: settingDelegate
+                  required property var modelData
+                  width: (parent.width - parent.spacing) / 2
+                  height: Theme.spaceXL * 2
+                  radius: Theme.cornerRadius
+                  color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.55)
+
+                  Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceXS
+                    anchors.rightMargin: Theme.spaceXS
+                    spacing: Theme.spaceXXS
+
+                    Text {
+                      id: settingLabel
+                      width: parent.width * 0.58
+                      height: parent.height
+                      text: settingDelegate.modelData.label
+                      color: Theme.widgetInactiveIconColor
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall - 1
+                      elide: Text.ElideRight
+                      verticalAlignment: Text.AlignVCenter
+                    }
+
+                    TextInput {
+                      width: parent.width - settingLabel.width - parent.spacing
+                      height: parent.height
+                      text: widgetRow.modelData.config
+                        && widgetRow.modelData.config[settingDelegate.modelData.key] !== undefined
+                        ? String(widgetRow.modelData.config[settingDelegate.modelData.key])
+                        : settingDelegate.modelData.fallback
+                      color: acceptableInput ? Theme.surfaceText : Theme.error
+                      selectionColor: Theme.withAlpha(Theme.primary, 0.35)
+                      selectedTextColor: Theme.surfaceText
+                      font.family: Theme.monoFontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      horizontalAlignment: TextInput.AlignHCenter
+                      verticalAlignment: TextInput.AlignVCenter
+                      selectByMouse: true
+                      validator: IntValidator {
+                        bottom: settingDelegate.modelData.minimum
+                        top: settingDelegate.modelData.maximum
+                      }
+                      onEditingFinished: {
+                        if (!acceptableInput)
+                          return
+                        const value = Number(text)
+                        const updates = {}
+                        updates[settingDelegate.modelData.key] = value
+                        DesktopWidgetRegistry.updateConfig(
+                          widgetRow.modelData.id, updates
+                        )
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -2360,6 +2564,381 @@ BasePill {
 
         Rectangle {
           width: parent.width
+          height: lockScreenSettings.implicitHeight + Theme.spaceM * 2
+          radius: Theme.cornerRadius
+          color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
+
+          Column {
+            id: lockScreenSettings
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            spacing: Theme.spaceXS
+
+            Text {
+              text: "Lock screen"
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              font.weight: Font.DemiBold
+            }
+
+            Repeater {
+              model: [
+                { key: "lockScreenBlurEnabled", label: "Use blurred background" },
+                { key: "lockScreenContentSafeBlur", label: "Content-safe background blur" },
+                { key: "lockScreenShowDate", label: "Show date" },
+                { key: "lockScreenShowMediaPlayer", label: "Show media controls" },
+                { key: "lockScreenShowNotificationCount", label: "Show notification count" },
+                { key: "lockScreenShowAccessoryBatteryNames", label: "Show accessory battery names" }
+              ]
+
+              delegate: Item {
+                id: lockSettingRow
+                required property var modelData
+                readonly property bool checked: SettingsData[modelData.key]
+                width: lockScreenSettings.width
+                height: Theme.spaceXL
+
+                Text {
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: lockSettingRow.modelData.label
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                }
+
+                Rectangle {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Theme.spaceXL + Theme.spaceM
+                  height: Theme.spaceM
+                  radius: Theme.pillRadius
+                  color: lockSettingRow.checked
+                    ? Theme.primary : Theme.surfaceContainer
+                  border.width: 1
+                  border.color: lockSettingRow.checked
+                    ? Theme.primary : Theme.outlineVariant
+
+                  Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: lockSettingRow.checked
+                      ? parent.width - width - Theme.spaceXXS
+                      : Theme.spaceXXS
+                    width: Theme.spaceS
+                    height: Theme.spaceS
+                    radius: Theme.pillRadius
+                    color: lockSettingRow.checked
+                      ? Theme.primaryText : Theme.surfaceVariantText
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: SettingsData.set(
+                    lockSettingRow.modelData.key, !lockSettingRow.checked
+                  )
+                }
+              }
+            }
+
+            Item {
+              id: lockBackgroundSourceRow
+              width: lockScreenSettings.width
+              height: Theme.spaceXL
+              readonly property string sourceLabel: {
+                switch (SettingsData.lockScreenBackgroundSource) {
+                case "global": return "Global wallpaper"
+                case "workspace": return "Current workspace"
+                case "opaque": return "Opaque background"
+                default: return "Captured screen"
+                }
+              }
+
+              Text {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Background source"
+                color: Theme.surfaceText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+              }
+
+              Rectangle {
+                id: lockBackgroundSourceButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: sourceLabelText.implicitWidth + Theme.spaceM * 2
+                height: Theme.spaceL + Theme.spaceXS
+                radius: Theme.hoverRadius
+                color: sourceButtonMouse.containsMouse
+                  ? Theme.withAlpha(Theme.primary, 0.2)
+                  : Theme.surfaceContainer
+
+                Text {
+                  id: sourceLabelText
+                  anchors.centerIn: parent
+                  text: lockBackgroundSourceRow.sourceLabel
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                }
+
+                MouseArea {
+                  id: sourceButtonMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    const sources = [
+                      "screen", "global", "workspace", "opaque"
+                    ]
+                    const index = sources.indexOf(
+                      SettingsData.lockScreenBackgroundSource
+                    )
+                    SettingsData.set(
+                      "lockScreenBackgroundSource",
+                      sources[(index + 1) % sources.length]
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Text {
+          width: parent.width
+          text: "Launcher"
+          color: Theme.widgetTextColor
+          font.family: Theme.fontFamily
+          font.pixelSize: Theme.fontSizeMedium
+          font.weight: Font.DemiBold
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "keyboard"
+          title: "Automatic launcher shortcut"
+          subtitle: SettingsData.launcherAutoBindingEnabled
+            ? "Temporarily takes over %1"
+              .arg(SettingsData.launcherShortcut)
+            : "Off · use the manual Hyprland bind below"
+          active: SettingsData.launcherAutoBindingEnabled
+          onClicked: SettingsData.set(
+            "launcherAutoBindingEnabled",
+            !SettingsData.launcherAutoBindingEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "search"
+          title: "Web search provider"
+          subtitle: SettingsData.launcherWebSearchProvider === "duckduckgo"
+            ? "DuckDuckGo · may require human verification"
+            : "SearXNG · local by default"
+          active: SettingsData.launcherWebSearchProvider !== "duckduckgo"
+          onClicked: SettingsData.set(
+            "launcherWebSearchProvider",
+            SettingsData.launcherWebSearchProvider === "duckduckgo"
+              ? "searxng" : "duckduckgo"
+          )
+        }
+
+        Column {
+          width: parent.width
+          spacing: Theme.spaceXS
+          visible: SettingsData.launcherWebSearchProvider !== "duckduckgo"
+
+          Text {
+            width: parent.width
+            text: "SearXNG base URL"
+            color: Theme.surfaceVariantText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+          }
+
+          Item {
+            width: parent.width
+            height: 32
+
+            TextField {
+              id: searxngUrlInput
+              anchors.fill: parent
+              text: SettingsData.launcherSearxngUrl
+              placeholderText: "http://127.0.0.1:6060"
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              color: Theme.surfaceText
+              selectByMouse: true
+              layer.enabled: !searxngUrlHover.containsMouse
+              layer.effect: MultiEffect {
+                blurEnabled: true
+                blur: 1.0
+              }
+              background: Rectangle {
+                radius: Theme.cornerRadius
+                color: Theme.withAlpha(Theme.surfaceContainerHighest, 0.75)
+                border.width: 1
+                border.color: searxngUrlInput.activeFocus
+                  ? Theme.primary : Theme.outlineVariant
+              }
+              onEditingFinished: {
+                const value = text.trim()
+                if (value !== SettingsData.launcherSearxngUrl)
+                  SettingsData.set("launcherSearxngUrl", value)
+              }
+            }
+
+            MouseArea {
+              id: searxngUrlHover
+              anchors.fill: parent
+              acceptedButtons: Qt.NoButton
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+            }
+          }
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "folder_open"
+          title: "Search local files"
+          subtitle: SettingsData.launcherFileSearchEnabled
+            ? "Search files across your home directory"
+            : "Off · use / to search files manually"
+          active: SettingsData.launcherFileSearchEnabled
+          onClicked: SettingsData.set(
+            "launcherFileSearchEnabled",
+            !SettingsData.launcherFileSearchEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "refresh"
+          title: "Rebuild home file index"
+          subtitle: LauncherService.fileSearchStatus
+            || "Refresh the cached home-directory index"
+          active: LauncherService.fileSearchIndexBuilding
+            || LauncherService.fileSearchIndexCacheLoading
+          available: SettingsData.launcherFileSearchEnabled
+          onClicked: LauncherService.rebuildFileSearchIndex()
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "history"
+          title: "Show History section"
+          subtitle: SettingsData.launcherShowHistory
+            ? SettingsData.launcherHistoryOnlyWhenAmbiguous
+              ? "Only for 2–3 strong matches"
+              : "Show all matching history"
+            : "Off · history and ghost text are hidden"
+          active: SettingsData.launcherShowHistory
+          onClicked: SettingsData.set(
+            "launcherShowHistory",
+            !SettingsData.launcherShowHistory
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "filter_list"
+          title: "Only show with 2–3 matches"
+          subtitle: SettingsData.launcherHistoryOnlyWhenAmbiguous
+            ? "One matching completion stays as ghost text"
+            : "Show all matches when history is on"
+          active: SettingsData.launcherHistoryOnlyWhenAmbiguous
+          available: SettingsData.launcherShowHistory
+          onClicked: SettingsData.set(
+            "launcherHistoryOnlyWhenAmbiguous",
+            !SettingsData.launcherHistoryOnlyWhenAmbiguous
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "blur_on"
+          title: "Blur history results"
+          subtitle: SettingsData.launcherBlurHistoryResults
+            ? "Blur results and ghost completion"
+            : "Show readable history results"
+          active: SettingsData.launcherBlurHistoryResults
+          onClicked: SettingsData.set(
+            "launcherBlurHistoryResults",
+            !SettingsData.launcherBlurHistoryResults
+          )
+        }
+
+        Text {
+          width: parent.width
+          text: LauncherService.shortcutStatus
+          color: LauncherService.shortcutStatusIsError
+            ? Theme.error : Theme.surfaceVariantText
+          font.family: Theme.fontFamily
+          font.pixelSize: Theme.fontSizeSmall - 1
+          wrapMode: Text.Wrap
+        }
+
+        Rectangle {
+          width: parent.width
+          height: manualBindColumn.implicitHeight + Theme.spaceM * 2
+          radius: Theme.cornerRadius
+          color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
+
+          Column {
+            id: manualBindColumn
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            spacing: Theme.spaceXS
+
+            Text {
+              width: parent.width
+              text: "Manual Hyprland bind"
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              font.weight: Font.DemiBold
+            }
+
+            Text {
+              width: parent.width
+              text: root.manualLauncherBindExample
+              color: Theme.surfaceVariantText
+              font.family: Theme.monoFontFamily
+              font.pixelSize: Theme.fontSizeSmall - 1
+              wrapMode: Text.WrapAnywhere
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              text: "Copy bind"
+              color: Theme.primary
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.clipboardText = root.manualLauncherBindExample
+              }
+            }
+          }
+        }
+
+        Rectangle {
+          width: parent.width
           height: diagnosticsColumn.implicitHeight + Theme.spaceM * 2
           radius: Theme.cornerRadius
           color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.45)
@@ -2402,6 +2981,15 @@ BasePill {
                   id: "pointer-passthrough",
                   label: qsTr("Pointer passthrough")
                 },
+                {
+                  id: "cursor-focus",
+                  label: qsTr("Cursor focus overlay")
+                },
+                {
+                  id: "mouseless",
+                  label: qsTr("Mouseless keyboard mouse")
+                },
+                { id: "launcher", label: qsTr("Launcher") },
                 { id: "window-switcher", label: qsTr("Window switcher (Alt-Tab)") }
               ].concat(MediaControlsService.shortcutDefinitions)
 
@@ -2442,6 +3030,9 @@ BasePill {
                 Row {
                   width: parent.width
                   spacing: Theme.spaceS
+                  visible: modelData.id !== "launcher"
+                    && modelData.id !== "cursor-focus"
+                    && modelData.id !== "mouseless"
 
                   Rectangle {
                     width: (parent.width - parent.spacing) / 2
@@ -2502,6 +3093,16 @@ BasePill {
                 }
 
                 Text {
+                  visible: modelData.id === "launcher"
+                  width: parent.width
+                  text: qsTr("Toggle automatic takeover above, or add the shown Lua bind to your Hyprland config.")
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 1
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
                   width: parent.width
                   visible: modelData.id === "window-switcher"
                   text: qsTr("Hold Alt to keep switching; Shift reverses direction.")
@@ -2523,6 +3124,7 @@ BasePill {
             }
           }
         }
+
       }
       }
     }

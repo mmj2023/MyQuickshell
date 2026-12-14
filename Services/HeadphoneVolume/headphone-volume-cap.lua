@@ -4,15 +4,21 @@ local pending_nodes = {}
 local pending_devices = {}
 local saved_volumes = {}
 local device_keys = {}
+local applied_devices = {}
 
-local function load_policy()
-  local enabled = true
-  local volume = 0.5
+local function get_config_home()
   local config_home = os and os.getenv and os.getenv("XDG_CONFIG_HOME")
   if not config_home or config_home == "" then
     local home = os and os.getenv and os.getenv("HOME")
     config_home = home and (home .. "/.config")
   end
+  return config_home
+end
+
+local function load_policy()
+  local enabled = true
+  local volume = 0.5
+  local config_home = get_config_home()
   local file = config_home and io and io.open
       and io.open(config_home .. "/myquickshell/headphone-volume-policy.conf", "r")
   if file then
@@ -32,7 +38,39 @@ local function load_policy()
   return enabled, volume
 end
 
+local function load_applied_devices()
+  local config_home = get_config_home()
+  local file = config_home and io and io.open
+      and io.open(config_home .. "/wireplumber/headphone-volume-applied.conf", "r")
+  if not file then
+    return
+  end
+  for line in file:lines() do
+    if line ~= "" then
+      applied_devices[line] = true
+    end
+  end
+  file:close()
+end
+
+local function mark_device_applied(key)
+  if applied_devices[key] then
+    return
+  end
+  applied_devices[key] = true
+  local config_home = get_config_home()
+  local file = config_home and io and io.open
+      and io.open(config_home .. "/wireplumber/headphone-volume-applied.conf", "a")
+  if not file then
+    log:warning("Could not persist first-connection volume setup for " .. key)
+    return
+  end
+  file:write(key, "\n")
+  file:close()
+end
+
 local rule_enabled, max_volume = load_policy()
+load_applied_devices()
 -- WirePlumber stores channel volume using a cubic scale.
 local max_channel_volume = max_volume ^ 3
 
@@ -131,6 +169,9 @@ local function adjust_device_route_volume(device, volume_key)
   end
   local id = device["bound-id"]
   local key = volume_key or (id and device_keys[id])
+  if key and applied_devices[key] then
+    return
+  end
   local saved = key and saved_volumes[key]
   for param in device:iterate_params("Route") do
     local route = cutils.parseParam(param, "Route")
@@ -193,7 +234,6 @@ local function begin_device_route_adjustment(device)
   local entry = pending_devices[id] or { device = device }
   entry.device = device
   pending_devices[id] = entry
-  adjust_device_route_volume(device)
   extend_device_window(id, entry)
 end
 
@@ -202,7 +242,6 @@ local function handle_pending_device_route_change(device)
   local entry = id and pending_devices[id]
   if entry then
     entry.device = device
-    adjust_device_route_volume(device)
     extend_device_window(id, entry)
   end
 end
@@ -223,6 +262,13 @@ local function adjust_connection_volume(node, source)
   end
   local route_channels = device and get_headphone_route_channels(device)
   local key = get_volume_key(node.properties)
+  if not key then
+    log:warning("Skipping first-connection volume setup; headphone has no stable device identifier")
+    return
+  end
+  if applied_devices[key] then
+    return
+  end
   local saved = key and saved_volumes[key]
   if device and key then
     local bound_id = device["bound-id"]
@@ -231,10 +277,12 @@ local function adjust_connection_volume(node, source)
     end
   end
   local props_to_set = nil
+  local found_props = false
 
   for param in node:iterate_params("Props") do
     local props = cutils.parseParam(param, "Props")
     if props then
+      found_props = true
       local volume = props.volume
       local channels = props.channelVolumes
       local changed = false
@@ -313,11 +361,15 @@ local function adjust_connection_volume(node, source)
   if device then
     adjust_device_route_volume(device, key)
   end
+  if found_props then
+    mark_device_applied(key)
+  end
 end
 
 local function extend_connection_window(id, entry)
   if entry.timeout then
-    return
+    entry.timeout:destroy()
+    entry.timeout = nil
   end
 
   entry.timeout = Core.timeout_add(1000, function()
@@ -341,7 +393,6 @@ local function await_node_binding(id, entry)
       return
     end
 
-    adjust_connection_volume(entry.node, entry.source)
     extend_connection_window(id, entry)
   end)
 end
@@ -364,7 +415,9 @@ local function handle_initial_volume_change(node, event)
   local entry = pending_nodes[id]
   if entry then
     entry.source = event:get_source()
-    adjust_connection_volume(node, entry.source)
+    if not entry.bind_timeout then
+      extend_connection_window(id, entry)
+    end
   else
     remember_volume(node)
   end

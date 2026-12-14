@@ -8,6 +8,10 @@ import qs.Modules.Bar
 import qs.Modules.Screenshot
 import qs.Modules.Lock
 import qs.Modules.Wallpaper
+import qs.Modules.Launcher
+import qs.Modules.CursorFocus
+import qs.Modules.Mouseless
+import qs.Modules.Desktop
 import qs.Services
 
 // Entry point for the MyQuickshell shell. Wires shared singletons and mounts
@@ -22,4 +26,8 @@ ShellRoot {
   ScreenshotManager { }
   WallpaperManager { }
   WindowSwitcher { }
+  Launcher { }
+  CursorFocusManager { }
+  MouselessManager { }
+  DesktopWidgetsManager { }
 }

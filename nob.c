@@ -397,6 +397,20 @@ static bool stop_shell(void) {
     return true;
   }
 
+  Nob_Cmd restore_launcher = {0};
+  nob_cmd_append(&restore_launcher, "qs", "-p", ".", "ipc", "call",
+      "launcher", "prepareForShutdown");
+  if (!nob_cmd_run(&restore_launcher))
+    nob_log(NOB_INFO,
+        "warning: launcher shutdown cleanup was unavailable; stopping shell anyway");
+
+  Nob_Cmd restore_screenshot_shortcuts = {0};
+  nob_cmd_append(&restore_screenshot_shortcuts, "qs", "-p", ".", "ipc",
+      "call", "screenshot", "prepareForShutdown");
+  if (!nob_cmd_run(&restore_screenshot_shortcuts))
+    nob_log(NOB_INFO,
+        "warning: screenshot shortcut cleanup was unavailable; stopping shell anyway");
+
   for (size_t i = 0; i < count; i++) {
     Nob_Cmd kill_command = {0};
     nob_cmd_append(&kill_command, "qs", "kill", "--pid",
@@ -512,12 +526,18 @@ static bool run_system_stats_benchmark(void) {
   return nob_cmd_run(&command);
 }
 
+static bool toggle_lock_preview(void) {
+  Nob_Cmd command = {0};
+  nob_cmd_append(&command, "qs", "-p", ".", "ipc", "call", "lock", "togglePreview");
+  return nob_cmd_run(&command);
+}
+
 static void print_usage(const char *program) {
-  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|log [qs log options]|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark|completions [bash|zsh|fish]|help]", program);
+  nob_log(NOB_INFO, "usage: %s [build|run|run-detach|stop|log [qs log options]|lint|install-desktop|gpu-probe-benchmark|system-stats-benchmark|completions [bash|zsh|fish]|--debug lock-preview|help]", program);
 }
 
 static void print_help(const char *program) {
-  printf("Usage: %s [command] [options]\n\n", program);
+  printf("Usage: %s [command] [options]\n", program);
   printf("Commands (default: build):\n");
   printf("  build                   Build native helper binaries and QML plugins\n");
   printf("  run                     Build helpers and run Quickshell in foreground\n");
@@ -529,6 +549,8 @@ static void print_help(const char *program) {
   printf("  gpu-probe-benchmark     Run GPU probe benchmark\n");
   printf("  system-stats-benchmark  Run system stats benchmark\n");
   printf("  completions [shell]     Print shell completions (bash, zsh, fish; default: bash)\n");
+  printf("\nDebug commands:\n");
+  printf("  --debug lock-preview    Toggle a non-locking lock-screen preview\n");
   printf("  help, -h, --help        Show this help message\n");
 }
 
@@ -539,7 +561,10 @@ static int write_bash_completions(FILE *out) {
     "  cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
     "  prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
     "  if [[ $COMP_CWORD -eq 1 ]]; then\n"
-    "    COMPREPLY=( $(compgen -W \"build run run-detach stop log lint install-desktop gpu-probe-benchmark system-stats-benchmark completions help -h --help\" -- \"$cur\") )\n"
+    "    COMPREPLY=( $(compgen -W \"build run run-detach stop log lint install-desktop gpu-probe-benchmark system-stats-benchmark completions --debug help -h --help\" -- \"$cur\") )\n"
+    "    return 0\n"
+    "  elif [[ $COMP_CWORD -eq 2 && $prev == --debug ]]; then\n"
+    "    COMPREPLY=( $(compgen -W \"lock-preview help\" -- \"$cur\") )\n"
     "    return 0\n"
     "  fi\n"
     "  case \"$prev\" in\n"
@@ -602,6 +627,8 @@ static int print_completions(int argc, char **argv) {
       "  )\n"
       "  if (( CURRENT == 2 )); then\n"
       "    _describe 'command' commands\n"
+      "  elif [[ ${words[2]} == --debug && CURRENT == 3 ]]; then\n"
+      "    _values 'debug command' 'lock-preview:Toggle a non-locking lock-screen preview' 'help:Show debug help'\n"
       "  elif [[ ${words[2]} == log ]]; then\n"
       "    _arguments '-p[Config path]' '--path[Config path]' '-i[Instance id]' '--id[Instance id]' '-f[Follow log]' '--follow[Follow log]' '-h[Help]' '--help[Help]'\n"
       "  elif [[ ${words[2]} == completions ]]; then\n"
@@ -626,6 +653,8 @@ static int print_completions(int argc, char **argv) {
       "complete -c myqs_nob -n '__fish_use_subcommand' -a 'system-stats-benchmark' -d 'Run system stats benchmark'\n"
       "complete -c myqs_nob -n '__fish_use_subcommand' -a 'completions' -d 'Print shell completions'\n"
       "complete -c myqs_nob -n '__fish_use_subcommand' -a 'help' -d 'Show help message'\n"
+      "complete -c myqs_nob -n '__fish_use_subcommand' -l debug -d 'Run a debug command'\n"
+      "complete -c myqs_nob -n '__fish_seen_subcommand_from --debug' -a 'lock-preview' -d 'Toggle a non-locking lock-screen preview'\n"
       "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s p -l path -d 'Config path'\n"
       "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s i -l id -d 'Instance id'\n"
       "complete -c myqs_nob -n '__fish_seen_subcommand_from log' -s f -l follow -d 'Follow log'\n"
@@ -642,6 +671,19 @@ int main(int argc, char **argv) {
   NOB_GO_REBUILD_URSELF_PLUS(argc, argv, "nob.h");
   ensure_bash_completions_installed();
   const char *target = argc > 1 ? argv[1] : "build";
+  if (strcmp(target, "--debug") == 0) {
+    if (argc < 3 || strcmp(argv[2], "help") == 0
+        || strcmp(argv[2], "-h") == 0 || strcmp(argv[2], "--help") == 0) {
+      printf("Usage: %s --debug <command>\n\n", argv[0]);
+      printf("Debug commands:\n");
+      printf("  lock-preview    Toggle a non-locking lock-screen preview\n");
+      return 0;
+    }
+    if (strcmp(argv[2], "lock-preview") == 0)
+      return toggle_lock_preview() ? 0 : 1;
+    print_usage(argv[0]);
+    return 2;
+  }
 
   if (strcmp(target, "help") == 0 || strcmp(target, "-h") == 0 || strcmp(target, "--help") == 0) {
     print_help(argv[0]);
