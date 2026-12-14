@@ -10,10 +10,13 @@ PanelWindow {
   id: root
 
   property var targetScreen: null
+  property var registeredScreen: null
   readonly property var backingWindow: wallpaperContent.backingWindow
-  readonly property var layers: WallpaperService.effectiveStackForScreen(
-    root.targetScreen
-  ).layers
+  readonly property var layers: (WallpaperService.lockBackgroundSourceCaptureActive
+    ? WallpaperService.stackForScope(
+      WallpaperService.lockBackgroundSourceCaptureScope, root.targetScreen
+    )
+    : WallpaperService.effectiveStackForScreen(root.targetScreen)).layers
 
   function resolveActiveMedia() {
     for (const layer of root.layers) {
@@ -29,7 +32,22 @@ PanelWindow {
     surfaceRecoveryTimer.restart()
   }
 
+  function registerStackContent() {
+    if (root.registeredScreen === root.targetScreen)
+      return
+    if (root.registeredScreen)
+      WallpaperService.unregisterWallpaperStackContent(
+        root.registeredScreen, wallpaperStackContent
+      )
+    root.registeredScreen = root.targetScreen
+    if (root.registeredScreen)
+      WallpaperService.registerWallpaperStackContent(
+        root.registeredScreen, wallpaperStackContent
+      )
+  }
+
   Component.onCompleted: {
+    root.registerStackContent()
     root.resolveActiveMedia()
     Qt.callLater(root.requestSurfaceRefresh)
   }
@@ -38,8 +56,15 @@ PanelWindow {
     root.requestSurfaceRefresh()
   }
   onTargetScreenChanged: {
+    root.registerStackContent()
     root.resolveActiveMedia()
     root.requestSurfaceRefresh()
+  }
+  Component.onDestruction: {
+    if (root.registeredScreen)
+      WallpaperService.unregisterWallpaperStackContent(
+        root.registeredScreen, wallpaperStackContent
+      )
   }
 
   screen: root.targetScreen
@@ -117,21 +142,12 @@ PanelWindow {
     anchors.fill: parent
     color: Theme.surface
 
-    Repeater {
-      model: root.layers
-
-      delegate: WallpaperLayer {
-        required property var modelData
-        required property int index
-
-        anchors.fill: parent
-        layerData: modelData
-        layerIndex: index
-        targetScreen: root.targetScreen
-        scrollControlsEnabled: WallpaperService.scrollLayerIdForScreen(
-          root.targetScreen
-        ) === modelData.id
-      }
+    WallpaperStackContent {
+      id: wallpaperStackContent
+      anchors.fill: parent
+      targetScreen: root.targetScreen
+      layers: root.layers
+      captureOnly: WallpaperService.lockBackgroundSourceCaptureActive
     }
 
     // Keep desktop controls inside the existing non-focusable background layer.

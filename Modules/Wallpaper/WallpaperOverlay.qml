@@ -2032,14 +2032,14 @@ PanelWindow {
           anchors.fill: parent
           anchors.margins: Theme.spaceXS
           radius: Theme.cornerRadius
-          color: parent.parent.selectedInStack
+          color: parent && parent.parent && parent.parent.selectedInStack
             ? Theme.withAlpha(Theme.primary, 0.22)
             : Theme.withAlpha(
               Theme.widgetBaseBackgroundColor,
               SettingsData.barWidgetTransparency
             )
-          border.width: parent.parent.selectedInStack ? 2 : 1
-          border.color: parent.parent.selectedInStack
+          border.width: parent && parent.parent && parent.parent.selectedInStack ? 2 : 1
+          border.color: parent && parent.parent && parent.parent.selectedInStack
             ? Theme.primary
             : Theme.withAlpha(Theme.outlineVariant, 0.65)
           clip: true

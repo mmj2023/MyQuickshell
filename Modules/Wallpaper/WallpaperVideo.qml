@@ -10,6 +10,7 @@ Item {
   property var targetScreen: null
   property string layerId: ""
   property bool scrollControlsEnabled: false
+  property bool captureOnly: false
   property string sessionSource: ""
   property var registeredScreen: null
   property string registeredLayerId: ""
@@ -30,6 +31,11 @@ Item {
     WallpaperService.mediaAudioSourceFor(root.mediaSource).length > 0
   readonly property bool hasAudio: root.hasSeparateAudio || mediaPlayer.hasAudio
   readonly property bool supportsScroll: mediaPlayer.hasVideo
+  readonly property bool captureReady: !root.captureOnly
+    || !mediaPlayer.hasVideo
+    || ((mediaPlayer.mediaStatus === MediaPlayer.LoadedMedia
+        || mediaPlayer.mediaStatus === MediaPlayer.BufferedMedia)
+      && mediaPlayer.playbackState === MediaPlayer.PlayingState)
   readonly property bool isPlaying: mediaPlayer.playbackState === MediaPlayer.PlayingState
   readonly property bool seekable: mediaPlayer.seekable
   readonly property int position: mediaPlayer.position
@@ -82,6 +88,11 @@ Item {
         && mediaPlayer.mediaStatus !== MediaPlayer.BufferedMedia)
       return
 
+    if (root.captureOnly) {
+      mediaPlayer.play()
+      return
+    }
+
     if (!root.playbackStateRestored) {
       const state = WallpaperService.mediaStateForSource(root.mediaSource)
       const position = state ? Math.max(0, Number(state.position) || 0) : 0
@@ -114,6 +125,8 @@ Item {
   }
 
   function savePlaybackState() {
+    if (root.captureOnly)
+      return false
     const source = root.sessionSource || String(root.mediaSource)
     if (!source)
       return false
@@ -147,7 +160,7 @@ Item {
   }
 
   function syncSeparateAudio() {
-    if (!root.hasSeparateAudio || !root.audioOwner) {
+    if (root.captureOnly || !root.hasSeparateAudio || !root.audioOwner) {
       separateAudioPlayer.pause()
       return
     }
@@ -166,6 +179,15 @@ Item {
   }
 
   function updateAudioRegistration() {
+    if (root.captureOnly) {
+      if (root.registeredScreen && root.registeredLayerId)
+        WallpaperService.unregisterMediaController(
+          root, root.registeredScreen, root.registeredLayerId
+        )
+      root.registeredScreen = null
+      root.registeredLayerId = ""
+      return
+    }
     if (root.registeredScreen === root.targetScreen
         && root.registeredLayerId === root.layerId) {
       WallpaperService.refreshMediaControllers()
@@ -186,11 +208,13 @@ Item {
   Component.onCompleted: {
     if (!root.sessionSource)
       root.sessionSource = String(root.mediaSource)
-    root.updateAudioRegistration()
+    if (!root.captureOnly)
+      root.updateAudioRegistration()
   }
   Component.onDestruction: {
-    root.savePlaybackState()
-    if (root.registeredScreen && root.registeredLayerId)
+    if (!root.captureOnly)
+      root.savePlaybackState()
+    if (!root.captureOnly && root.registeredScreen && root.registeredLayerId)
       WallpaperService.unregisterMediaController(
         root, root.registeredScreen, root.registeredLayerId
       )
@@ -198,6 +222,7 @@ Item {
   onAudioOwnerChanged: {
     root.syncSeparateAudio()
   }
+  onCaptureOnlyChanged: root.updateAudioRegistration()
   onHasAudioChanged: WallpaperService.refreshMediaControllers()
   onSupportsScrollChanged: WallpaperService.refreshMediaControllers()
   onLayerIdChanged: root.updateAudioRegistration()
@@ -246,7 +271,8 @@ Item {
       loops: MediaPlayer.Infinite
       autoPlay: false
       audioOutput: AudioOutput {
-        muted: !root.audioOwner || WallpaperService.mediaMuted || root.hasSeparateAudio
+        muted: root.captureOnly || !root.audioOwner
+          || WallpaperService.mediaMuted || root.hasSeparateAudio
         volume: WallpaperService.mediaVolume
       }
       onMediaStatusChanged: root.restorePlaybackState()
@@ -267,7 +293,7 @@ Item {
       autoPlay: false
       loops: MediaPlayer.Infinite
       audioOutput: AudioOutput {
-        volume: root.audioOwner && !WallpaperService.mediaMuted
+        volume: !root.captureOnly && root.audioOwner && !WallpaperService.mediaMuted
           ? WallpaperService.mediaVolume
           : 0
       }

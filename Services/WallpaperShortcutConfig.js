@@ -246,3 +246,114 @@ function inspectBindings(output, shortcut, canonicalize) {
 
   return { valid: true, conflict: false }
 }
+
+function callArguments(tokens, openIndex) {
+  if (tokens[openIndex]?.value !== "(")
+    return null
+  const args = []
+  let current = []
+  let depth = 0
+  for (let index = openIndex + 1; index < tokens.length; index++) {
+    const value = tokens[index].value
+    if (value === ")" && depth === 0) {
+      args.push(current)
+      return args
+    }
+    if (value === "," && depth === 0) {
+      args.push(current)
+      current = []
+      continue
+    }
+    if (value === "(" || value === "{" || value === "[")
+      depth++
+    else if (value === ")" || value === "}" || value === "]")
+      depth--
+    current.push(tokens[index])
+  }
+  return null
+}
+
+function execCommand(expression, values) {
+  let tokens = expression
+  while (tokens.length >= 2 && tokens[0].value === "("
+      && tokens[tokens.length - 1].value === ")")
+    tokens = tokens.slice(1, -1)
+  if (tokens[0]?.value !== "hl" || tokens[1]?.value !== "."
+      || tokens[2]?.value !== "dsp" || tokens[3]?.value !== "."
+      || tokens[4]?.value !== "exec_cmd")
+    return null
+  const args = callArguments(tokens, 5)
+  if (!args || args.length !== 1)
+    return null
+  const command = parseConcat(args[0], values)
+  return command && command.length === 1 ? command[0] : null
+}
+
+function staticOptions(expression) {
+  if (!expression || expression.length === 0)
+    return {}
+  if (expression[0].value !== "{" || expression[expression.length - 1].value !== "}")
+    return null
+  const options = {}
+  let index = 1
+  while (index < expression.length - 1) {
+    const key = expression[index++]
+    if (!key || key.type !== "identifier" || expression[index++]?.value !== "=")
+      return null
+    const value = expression[index++]
+    if (!value)
+      return null
+    if (value.type === "string")
+      options[key.value] = { type: "string", value: value.value }
+    else if (value.type === "number")
+      options[key.value] = { type: "number", value: Number(value.value) }
+    else if (value.value === "true" || value.value === "false")
+      options[key.value] = { type: "boolean", value: value.value === "true" }
+    else
+      return null
+    if (index < expression.length - 1) {
+      if (expression[index++].value !== ",")
+        return null
+    }
+  }
+  return options
+}
+
+function captureExecBindings(output, shortcut, canonicalize) {
+  const files = sourceFiles(output)
+  if (files.length === 0)
+    return { valid: false, bindings: [], unrestorable: false }
+
+  const bindings = []
+  let unrestorable = false
+  for (const source of files) {
+    const tokens = luaTokens(source)
+    if (!tokens)
+      return { valid: false, bindings: [], unrestorable: false }
+    const values = staticValues(tokens)
+    for (let index = 0; index + 3 < tokens.length; index++) {
+      if (tokens[index].value !== "hl" || tokens[index + 1].value !== "."
+          || tokens[index + 2].value !== "bind"
+          || tokens[index + 3].value !== "(")
+        continue
+      const args = callArguments(tokens, index + 3)
+      if (!args || args.length < 2)
+        return { valid: false, bindings: [], unrestorable: false }
+      const shortcuts = parseConcat(args[0], values)
+      if (!shortcuts)
+        continue
+      for (const value of shortcuts) {
+        if (canonicalize(value) !== shortcut)
+          continue
+        const command = execCommand(args[1], values)
+        const options = args.length > 2 ? staticOptions(args[2]) : {}
+        if (command === null || options === null) {
+          unrestorable = true
+          continue
+        }
+        bindings.push({ shortcut: value, command: command, options: options })
+      }
+    }
+  }
+  return { valid: true, bindings: bindings, unrestorable: unrestorable }
+}

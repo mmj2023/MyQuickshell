@@ -15,6 +15,9 @@ Singleton {
 
   property var items: []
   property var directoryGroups: []
+  property var wallpaperStackContents: ({})
+  property bool lockBackgroundSourceCaptureActive: false
+  property string lockBackgroundSourceCaptureScope: "workspace"
   property int nextWallpaperLayerId: 0
   property string error: ""
   property string overlayMode: ""
@@ -444,6 +447,42 @@ Singleton {
 
   function monitorKeyForScreen(screen) {
     return String(screen?.name || "")
+  }
+
+  function registerWallpaperStackContent(screen, item) {
+    const key = root.monitorKeyForScreen(screen)
+    if (!key || !item)
+      return
+    const contents = Object.assign({}, root.wallpaperStackContents)
+    contents[key] = item
+    root.wallpaperStackContents = contents
+  }
+
+  function unregisterWallpaperStackContent(screen, item) {
+    const key = root.monitorKeyForScreen(screen)
+    if (!key || root.wallpaperStackContents[key] !== item)
+      return
+    const contents = Object.assign({}, root.wallpaperStackContents)
+    delete contents[key]
+    root.wallpaperStackContents = contents
+  }
+
+  function wallpaperStackContentForScreen(screen) {
+    const key = root.monitorKeyForScreen(screen)
+    return key ? root.wallpaperStackContents[key] || null : null
+  }
+
+  function beginLockBackgroundSourceCapture(scope) {
+    if (scope !== "global" && scope !== "workspace")
+      return false
+    root.lockBackgroundSourceCaptureActive = true
+    root.lockBackgroundSourceCaptureScope = scope
+    return true
+  }
+
+  function endLockBackgroundSourceCapture() {
+    root.lockBackgroundSourceCaptureScope = "workspace"
+    root.lockBackgroundSourceCaptureActive = false
   }
 
   function newWallpaperLayerId() {

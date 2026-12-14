@@ -10,6 +10,7 @@ Item {
   property var targetScreen: null
   property int layerIndex: 0
   property bool scrollControlsEnabled: false
+  property bool captureOnly: false
   readonly property string layerId: String(root.layerData.id || "")
   readonly property string source: String(root.layerData.source || "")
   readonly property string sourceType: String(root.layerData.type || "image")
@@ -19,6 +20,28 @@ Item {
   readonly property url sourceUrl: root.sourceType === "app" || root.source.startsWith("#")
     ? ""
     : (root.source.includes("://") ? root.source : WallpaperService.urlForPath(root.source))
+  readonly property bool captureReady: {
+    if (!root.source)
+      return true
+    switch (root.sourceType) {
+    case "color":
+      return true
+    case "image":
+      return wallpaperImage.status === Image.Ready
+    case "video":
+    case "audio":
+      return mediaLoader.status === Loader.Ready
+        && mediaLoader.item && mediaLoader.item.captureReady
+    case "scene":
+      return sceneLoader.status === Loader.Ready
+    case "model3d":
+      return modelLoader.status === Loader.Ready
+    case "app":
+      return !appCapture.captureSource || appCapture.hasContent
+    default:
+      return true
+    }
+  }
 
   opacity: root.layerOpacity
   z: root.layerIndex
@@ -26,6 +49,7 @@ Item {
   function syncMediaLayer() {
     if (!mediaLoader.item)
       return
+    mediaLoader.item.captureOnly = root.captureOnly
     const nextSource = String(root.sourceUrl)
     if (String(mediaLoader.item.mediaSource) !== nextSource)
       mediaLoader.item.savePlaybackState()
@@ -40,11 +64,13 @@ Item {
       return
     const item = modelLoader.item
     const nextSource = root.sourceUrl
-    if (item.layerId !== root.layerId || item.targetScreen !== root.targetScreen
-        || String(item.modelSource) !== String(nextSource))
+    if (!root.captureOnly
+        && (item.layerId !== root.layerId
+          || item.targetScreen !== root.targetScreen
+          || String(item.modelSource) !== String(nextSource)))
       item.saveModelState()
     item.layerId = root.layerId
-    item.targetScreen = root.targetScreen
+    item.targetScreen = root.captureOnly ? null : root.targetScreen
     item.modelSource = nextSource
   }
 
@@ -57,12 +83,16 @@ Item {
   }
 
   AnimatedImage {
+    id: wallpaperImage
     anchors.fill: parent
     source: root.sourceType === "image" ? root.sourceUrl : ""
     fillMode: SettingsData.wallpaperFit === "contain"
       ? Image.PreserveAspectFit : Image.PreserveAspectCrop
     asynchronous: true
-    cache: true
+    cache: false
+    sourceSize: root.width > 0 && root.height > 0
+      ? Qt.size(Math.round(root.width), Math.round(root.height))
+      : undefined
     playing: root.sourceType === "image" && status === Image.Ready
     visible: root.sourceType === "image"
     onStatusChanged: {
@@ -85,6 +115,7 @@ Item {
   }
 
   Loader {
+    id: sceneLoader
     anchors.fill: parent
     active: root.sourceType === "scene"
     source: active ? root.sourceUrl : ""
@@ -109,6 +140,7 @@ Item {
   }
 
   ScreencopyView {
+    id: appCapture
     anchors.fill: parent
     visible: root.sourceType === "app"
     captureSource: WallpaperService.appWindowForSource(root.source)
@@ -120,6 +152,10 @@ Item {
   }
 
   onLayerDataChanged: {
+    root.syncMediaLayer()
+    root.syncModelLayer()
+  }
+  onCaptureOnlyChanged: {
     root.syncMediaLayer()
     root.syncModelLayer()
   }
