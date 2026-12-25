@@ -10,4 +10,7 @@ file:*
 /tools/system-stats/build/
 /NativeInput/build/
 /NotificationPid/build/
+/Modules/Terminal/build/
+/Modules/Terminal/libmyqs_ghostty_terminal.so
+/tests/ghostty-vt/build/
 /build/
