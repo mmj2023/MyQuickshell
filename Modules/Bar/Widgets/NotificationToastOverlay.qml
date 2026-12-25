@@ -83,6 +83,11 @@ Item {
         toast.updateFullscreenState()
       root.reflowToasts()
     }
+
+    function onNotificationPersistentToastAutoHideChanged() {
+      for (const toast of root.toastWindows)
+        toast.updatePersistentToastAutoHide()
+    }
   }
 
   Connections {
@@ -107,6 +112,7 @@ Item {
       property double presentationDeadline: 0
       property bool closing: false
       property bool presentationHidden: false
+      property bool autoHideHidden: false
       property bool pointerHovered: false
 
       readonly property bool criticalToast: notification !== null
@@ -114,6 +120,7 @@ Item {
       readonly property bool stackVisible: root.parentScreen === Quickshell.screens[0]
         && notification !== null
         && !presentationHidden
+        && !autoHideHidden
         && (!root.isFullscreen || SettingsData.notificationToastsOverFullscreen)
 
       function startNotificationExpiry() {
@@ -126,18 +133,19 @@ Item {
         let interval
         // NotificationServer forwards the FDO timeout in milliseconds.
         const timeout = Number(toastSurface.notification.expireTimeout)
-        if (timeout === 0)
+        if (timeout === 0 && !SettingsData.notificationPersistentToastAutoHide)
           return
 
-        if (Number.isFinite(timeout) && timeout > 0) {
+        if (timeout === 0) {
+          interval = 10000
+        } else if (Number.isFinite(timeout) && timeout > 0) {
           interval = Math.min(2147483647, Math.max(1, Math.round(timeout)))
         } else {
           if (Number.isFinite(timeout) && timeout !== -1)
             console.warn("NotificationToastOverlay: invalid notification timeout", timeout)
-          if (toastSurface.criticalToast)
-            return
-          interval = toastSurface.notification.urgency === NotificationUrgency.Low
-            ? 5000 : 7000
+          interval = toastSurface.criticalToast ? 10000
+            : toastSurface.notification.urgency === NotificationUrgency.Low
+              ? 5000 : 7000
         }
 
         toastSurface.expiryRemainingMs = interval
@@ -147,6 +155,22 @@ Item {
         toastSurface.expiryDeadline = Date.now() + interval
         notificationExpiryTimer.interval = interval
         notificationExpiryTimer.restart()
+      }
+
+      function updatePersistentToastAutoHide() {
+        if (!toastSurface.notification
+            || Number(toastSurface.notification.expireTimeout) !== 0)
+          return
+
+        toastSurface.autoHideHidden = false
+        if (SettingsData.notificationPersistentToastAutoHide) {
+          toastSurface.startNotificationExpiry()
+          toastSurface.updateFullscreenState()
+        } else {
+          notificationExpiryTimer.stop()
+          toastSurface.expiryRemainingMs = 0
+        }
+        root.reflowToasts()
       }
 
       function pauseNotificationExpiry() {
@@ -161,6 +185,7 @@ Item {
       function resumeNotificationExpiry() {
         if (toastSurface.pointerHovered
             || (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen)
+            || notificationExpiryTimer.running
             || toastSurface.expiryRemainingMs <= 0
             || !toastSurface.notification)
           return
@@ -169,48 +194,62 @@ Item {
         notificationExpiryTimer.restart()
       }
 
-      function startFullscreenPresentationTimer() {
-        fullscreenPresentationTimer.stop()
-        if (!root.isFullscreen || !SettingsData.notificationToastsOverFullscreen
-            || toastSurface.presentationHidden)
+      function startPresentationBudgetTimer() {
+        if (presentationBudgetTimer.running
+            || !toastSurface.notification
+            || toastSurface.presentationHidden
+            || toastSurface.autoHideHidden
+            || toastSurface.pointerHovered
+            || (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen)
+            || toastSurface.presentationRemainingMs <= 0)
           return
-        toastSurface.presentationRemainingMs = 3000
-        toastSurface.resumeFullscreenPresentationTimer()
+        toastSurface.presentationDeadline = Date.now()
+          + toastSurface.presentationRemainingMs
+        presentationBudgetTimer.interval =
+          toastSurface.presentationRemainingMs
+        presentationBudgetTimer.restart()
       }
 
-      function pauseFullscreenPresentationTimer() {
-        if (!fullscreenPresentationTimer.running)
+      function pausePresentationBudgetTimer() {
+        if (!presentationBudgetTimer.running)
           return
         toastSurface.presentationRemainingMs = Math.max(
           1, toastSurface.presentationDeadline - Date.now()
         )
-        fullscreenPresentationTimer.stop()
+        presentationBudgetTimer.stop()
       }
 
-      function resumeFullscreenPresentationTimer() {
-        if (toastSurface.pointerHovered || !root.isFullscreen
-            || !SettingsData.notificationToastsOverFullscreen
-            || toastSurface.presentationHidden
-            || toastSurface.presentationRemainingMs <= 0)
-          return
-        fullscreenPresentationTimer.interval = toastSurface.presentationRemainingMs
-        toastSurface.presentationDeadline = Date.now()
-          + toastSurface.presentationRemainingMs
-        fullscreenPresentationTimer.restart()
+      function resumePresentationBudgetTimer() {
+        toastSurface.startPresentationBudgetTimer()
       }
 
       function updateFullscreenState() {
         if (root.isFullscreen && !SettingsData.notificationToastsOverFullscreen) {
           toastSurface.pauseNotificationExpiry()
-          toastSurface.pauseFullscreenPresentationTimer()
+          toastSurface.pausePresentationBudgetTimer()
+        } else if (root.isFullscreen && toastSurface.presentationHidden) {
+          toastSurface.pauseNotificationExpiry()
+          toastSurface.pausePresentationBudgetTimer()
         } else {
-          toastSurface.resumeNotificationExpiry()
-          toastSurface.startFullscreenPresentationTimer()
+          if (!root.isFullscreen)
+            toastSurface.presentationHidden = false
+          if (root.isFullscreen && toastSurface.presentationRemainingMs <= 0) {
+            toastSurface.presentationHidden = true
+            toastSurface.pauseNotificationExpiry()
+            root.reflowToasts()
+          } else {
+            toastSurface.resumeNotificationExpiry()
+            toastSurface.startPresentationBudgetTimer()
+          }
         }
       }
 
       function updateNotification() {
+        presentationBudgetTimer.stop()
         toastSurface.presentationHidden = false
+        toastSurface.autoHideHidden = false
+        toastSurface.presentationRemainingMs = 3000
+        toastSurface.presentationDeadline = Date.now() + 3000
         toastSurface.startNotificationExpiry()
         toastSurface.updateFullscreenState()
         root.reflowToasts()
@@ -283,13 +322,28 @@ Item {
 
       Timer {
         id: notificationExpiryTimer
-        onTriggered: root.closeToast(toastSurface, "expire")
+        onTriggered: {
+          if (toastSurface.notification
+              && Number(toastSurface.notification.expireTimeout) === 0
+              && SettingsData.notificationPersistentToastAutoHide) {
+            toastSurface.expiryRemainingMs = 0
+            toastSurface.autoHideHidden = true
+            root.reflowToasts()
+          } else {
+            root.closeToast(toastSurface, "expire")
+          }
+        }
       }
 
       Timer {
-        id: fullscreenPresentationTimer
+        id: presentationBudgetTimer
         onTriggered: {
-          toastSurface.presentationHidden = true
+          toastSurface.presentationRemainingMs = 0
+          if (root.isFullscreen
+              && SettingsData.notificationToastsOverFullscreen) {
+            toastSurface.presentationHidden = true
+            toastSurface.pauseNotificationExpiry()
+          }
           root.reflowToasts()
         }
       }
@@ -308,10 +362,10 @@ Item {
             toastSurface.pointerHovered = hovered
             if (hovered) {
               toastSurface.pauseNotificationExpiry()
-              toastSurface.pauseFullscreenPresentationTimer()
+              toastSurface.pausePresentationBudgetTimer()
             } else {
               toastSurface.resumeNotificationExpiry()
-              toastSurface.resumeFullscreenPresentationTimer()
+              toastSurface.resumePresentationBudgetTimer()
             }
           }
         }

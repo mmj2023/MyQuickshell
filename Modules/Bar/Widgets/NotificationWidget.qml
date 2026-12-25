@@ -203,6 +203,51 @@ BasePill {
 
           Text {
             Layout.fillWidth: true
+            text: qsTr("Auto-hide persistent toasts")
+            color: Theme.withAlpha(Theme.surfaceText, 0.8)
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+          }
+
+          Rectangle {
+            implicitWidth: persistentToastAutoHideLabel.implicitWidth
+              + Theme.spaceM * 2
+            implicitHeight: persistentToastAutoHideLabel.implicitHeight
+              + Theme.spaceS
+            radius: Theme.hoverRadius
+            color: SettingsData.notificationPersistentToastAutoHide
+              ? Theme.withAlpha(Theme.primary, 0.18) : "transparent"
+            border.width: 1
+            border.color: Theme.withAlpha(Theme.outline, 0.35)
+
+            Text {
+              id: persistentToastAutoHideLabel
+              anchors.centerIn: parent
+              text: SettingsData.notificationPersistentToastAutoHide
+                ? qsTr("On - 10 sec") : qsTr("Off")
+              color: SettingsData.notificationPersistentToastAutoHide
+                ? Theme.primary : Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: SettingsData.set(
+                "notificationPersistentToastAutoHide",
+                !SettingsData.notificationPersistentToastAutoHide
+              )
+            }
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Theme.spaceS
+
+          Text {
+            Layout.fillWidth: true
             text: qsTr("Brief toasts over fullscreen")
             color: Theme.withAlpha(Theme.surfaceText, 0.8)
             font.family: Theme.fontFamily

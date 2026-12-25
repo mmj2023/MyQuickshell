@@ -50,7 +50,7 @@ Singleton {
   property bool passthroughEnabled: false
   property bool passthroughAvailable: false
   property bool pendingLiveCapture: false
-  property bool includeLiveAnnotationUiInScreenshot: false
+  property bool includeLiveAnnotationUiInScreenshot: true
   property string captureLiveSourcePath: ""
   property string captureLiveSourceScreenName: ""
   property bool captureIsDebugScreenshot: false
@@ -190,6 +190,11 @@ Singleton {
   property var ocrAvailableLanguages: []
   property bool ocrLanguagesLoaded: false
   property bool screenshotOcrPendingStart: false
+  readonly property bool screenshotOcrLoading:
+    root.screenshotOcrAction === "layer"
+    && (root.screenshotOcrPendingStart
+      || root.textCopyCapturePending
+      || screenshotTextProcess.running)
   property string ocrLanguageLoadError: ""
   property bool ocrLanguageInstallPending: false
   property string ocrLanguageInstallError: ""

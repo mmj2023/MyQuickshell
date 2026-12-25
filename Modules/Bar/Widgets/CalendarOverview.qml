@@ -2,15 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Common
 import qs.Services
 
-PopupWindow {
+Item {
     id: root
 
     property var barWindow: null
     property real anchorX: 0
     property real anchorY: 0
+    property bool opened: false
     property date today: new Date()
     property int shownYear: today.getFullYear()
     property int shownMonth: today.getMonth()
@@ -26,6 +28,13 @@ PopupWindow {
     property bool celebrationRunning: false
     property int celebrationElapsed: 0
     readonly property var calendarDays: makeCalendarDays()
+    readonly property real popupX: Math.max(
+        8,
+        Math.min(
+            (barWindow ? barWindow.width : Screen.width) - 1010 - 8,
+            anchorX - 1010 / 2
+        )
+    )
 
     function sameDay(a, b) {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -121,7 +130,7 @@ PopupWindow {
     function toggle(ax, ay) {
         anchorX = ax;
         anchorY = ay;
-        if (!visible) {
+        if (!opened) {
             const dateParts = ClockService.dateString.split("-");
             const now = dateParts.length === 3
                 ? new Date(Number(dateParts[0]), Number(dateParts[1]) - 1, Number(dateParts[2]))
@@ -131,7 +140,7 @@ PopupWindow {
             shownYear = now.getFullYear();
             shownMonth = now.getMonth();
         }
-        visible = !visible;
+        opened = !opened;
     }
 
     function startEditingLifeProgress() {
@@ -214,19 +223,50 @@ PopupWindow {
         return displayedPercentage + "%";
     }
 
-    implicitWidth: 1010
-    implicitHeight: 650
-    color: "transparent"
-    anchor.window: barWindow
-    anchor.rect.x: Math.max(8, Math.min((barWindow ? barWindow.width : Screen.width) - implicitWidth - 8, anchorX - implicitWidth / 2))
-    anchor.rect.y: anchorY + Theme.spaceXS
-    visible: false
-    grabFocus: true
-    surfaceFormat.opaque: false
+    PopupWindow {
+        id: calendarPopup
+        anchor.window: root.barWindow
+        anchor.rect.x: root.popupX
+        anchor.rect.y: root.anchorY + Theme.spaceXS
+        visible: root.opened && !ScreenshotService.liveAnnotationActive
+        grabFocus: true
+        color: "transparent"
+        surfaceFormat.opaque: false
+        implicitWidth: 1010
+        implicitHeight: 650
+
+        onVisibleChanged: {
+            if (!visible && !ScreenshotService.liveAnnotationActive)
+                root.opened = false
+        }
+    }
+
+    PanelWindow {
+        id: calendarOverlay
+        screen: root.barWindow ? root.barWindow.screen : Quickshell.screens[0]
+        anchors {
+            top: true
+            left: true
+        }
+        margins {
+            top: root.anchorY + Theme.spaceXS
+            left: root.popupX
+        }
+        visible: root.opened && ScreenshotService.liveAnnotationActive
+        exclusionMode: ExclusionMode.Ignore
+        color: "transparent"
+        surfaceFormat.opaque: false
+        WlrLayershell.namespace: "myquickshell-calendar"
+        WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+            ? WlrLayer.Top : WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        implicitWidth: 1010
+        implicitHeight: 650
+    }
 
     Timer {
         interval: 30000
-        running: root.visible
+        running: root.opened
         repeat: true
         onTriggered: {
             root.today = new Date();
@@ -234,6 +274,8 @@ PopupWindow {
     }
 
     Rectangle {
+        parent: ScreenshotService.liveAnnotationActive
+            ? calendarOverlay.contentItem : calendarPopup.contentItem
         anchors.fill: parent
         radius: Theme.cornerRadius + 5
         color: Theme.withAlpha(Theme.widgetBaseBackgroundColor, typeof SettingsData !== "undefined" ? SettingsData.popupTransparency : 0.6)
@@ -433,7 +475,7 @@ PopupWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 WallpaperService.openOverview(root.barWindow ? root.barWindow.screen : null)
-                                root.visible = false
+                                root.opened = false
                             }
                         }
                     }

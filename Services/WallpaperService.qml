@@ -1944,9 +1944,13 @@ Singleton {
     for (const binding of bindings) {
       if (!binding || typeof binding.key !== "string"
           || typeof binding.modmask !== "number"
-          || !Number.isInteger(binding.modmask)) {
+          || !Number.isInteger(binding.modmask)
+          || (binding.submap !== undefined
+            && typeof binding.submap !== "string")) {
         return { valid: false, conflict: false }
       }
+      if (binding.submap && binding.submap !== "default")
+        continue
       if (binding.key.toUpperCase() === key && binding.modmask === mask)
         return { valid: true, conflict: true }
     }

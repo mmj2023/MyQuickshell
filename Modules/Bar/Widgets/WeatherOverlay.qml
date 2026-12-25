@@ -3,31 +3,76 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Wayland
 import qs.Common
 import qs.Services
 import qs.Modules.Bar.Widgets
 
 // Weather overview popup styled after DMS's weather dashboard.
-PopupWindow {
+Item {
   id: root
 
   property var barWindow: null
   property real anchorX: 0
   property real anchorY: 0
+  property bool opened: false
 
-  anchor.window: root.barWindow
-  anchor.rect.x: Math.max(Theme.spaceS, Math.min(
-    (root.barWindow ? root.barWindow.width : Screen.width) - implicitWidth - Theme.spaceS,
-    root.anchorX - implicitWidth / 2
+  readonly property real popupX: Math.max(Theme.spaceS, Math.min(
+    (root.barWindow ? root.barWindow.width : Screen.width)
+      - root.panelWidth - Theme.spaceS,
+    root.anchorX - root.panelWidth / 2
   ))
-  anchor.rect.y: root.anchorY + Theme.spaceXS
-  visible: false
-  grabFocus: true
-  color: "transparent"
-  surfaceFormat.opaque: false
-  implicitWidth: Math.min(860, Math.max(380, Screen.width - Theme.spaceXL * 2))
-  implicitHeight: column.implicitHeight + Theme.spaceL * 2 +
-    (locationSuggestions.length > 0 ? Math.min(160, locationSuggestionList.contentHeight) + Theme.spaceL : 0)
+  readonly property real panelWidth: Math.min(
+    860,
+    Math.max(
+      380,
+      (root.barWindow ? root.barWindow.screen.width : Screen.width)
+        - Theme.spaceXL * 2
+    )
+  )
+  readonly property real panelHeight: column.implicitHeight + Theme.spaceL * 2 +
+    (locationSuggestions.length > 0
+      ? Math.min(160, locationSuggestionList.contentHeight) + Theme.spaceL : 0)
+
+  PopupWindow {
+    id: weatherPopup
+    anchor.window: root.barWindow
+    anchor.rect.x: root.popupX
+    anchor.rect.y: root.anchorY + Theme.spaceXS
+    visible: root.opened && !ScreenshotService.liveAnnotationActive
+    grabFocus: true
+    color: "transparent"
+    implicitWidth: root.panelWidth
+    implicitHeight: root.panelHeight
+
+    onVisibleChanged: {
+      if (!visible && !ScreenshotService.liveAnnotationActive)
+        root.opened = false
+    }
+  }
+
+  PanelWindow {
+    id: weatherOverlay
+    screen: root.barWindow ? root.barWindow.screen : Quickshell.screens[0]
+    anchors {
+      top: true
+      left: true
+    }
+    margins {
+      top: root.anchorY + Theme.spaceXS
+      left: root.popupX
+    }
+    visible: root.opened && ScreenshotService.liveAnnotationActive
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    surfaceFormat.opaque: false
+    WlrLayershell.namespace: "myquickshell-weather"
+    WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+      ? WlrLayer.Top : WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    implicitWidth: root.panelWidth
+    implicitHeight: root.panelHeight
+  }
 
   readonly property var locationSuggestions: WeatherService.locationSuggestions
   readonly property bool locationSearchPending: WeatherService.locationSearchPending
@@ -40,10 +85,14 @@ PopupWindow {
     { icon: "bedtime", label: qsTr("Sunset"), value: WeatherService.weather.sunset || "--" }
   ]
 
-  onVisibleChanged: {
-    if (visible) {
+  onOpenedChanged: {
+    if (opened) {
       WeatherService.addRef()
-      Qt.callLater(function() { locInput.forceActiveFocus() })
+      if (!ScreenshotService.liveAnnotationActive)
+        Qt.callLater(function() {
+          if (root.opened && !ScreenshotService.liveAnnotationActive)
+            locInput.forceActiveFocus()
+        })
     } else {
       WeatherService.removeRef()
       WeatherService.searchLocations("")
@@ -52,11 +101,11 @@ PopupWindow {
 
   function toggle(ax, ay) {
     anchorX = ax; anchorY = ay
-    visible = !visible
+    opened = !opened
   }
 
   function close() {
-    visible = false
+    opened = false
   }
 
   function searchLocations(query) {
@@ -76,6 +125,8 @@ PopupWindow {
 
   Rectangle {
     id: popupBg
+    parent: ScreenshotService.liveAnnotationActive
+      ? weatherOverlay.contentItem : weatherPopup.contentItem
     anchors.fill: parent
     radius: Theme.cornerRadius
     color: Theme.withAlpha(

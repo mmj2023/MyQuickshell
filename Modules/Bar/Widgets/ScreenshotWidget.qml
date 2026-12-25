@@ -19,6 +19,7 @@ BasePill {
   property bool pendingShowMagnifier: true
   property bool pendingMagnifierSquare: false
   property bool pendingShowPointer: true
+  property bool pendingShowOcrLoading: true
   property string pendingOcrLanguages: "eng"
   property bool pendingOcrUseVlm: false
   property string settingsError: ""
@@ -45,6 +46,7 @@ BasePill {
     root.pendingShowMagnifier = SettingsData.screenshotShowMagnifier
     root.pendingMagnifierSquare = SettingsData.screenshotMagnifierSquare
     root.pendingShowPointer = SettingsData.screenshotShowPointer
+    root.pendingShowOcrLoading = SettingsData.screenshotShowOcrLoading
     root.pendingOcrLanguages = SettingsData.screenshotOcrLanguages || "eng"
     root.pendingOcrUseVlm = SettingsData.screenshotOcrUseVlm
     root.settingsError = ""
@@ -80,6 +82,8 @@ BasePill {
         && root.pendingShowMagnifier === SettingsData.screenshotShowMagnifier
         && root.pendingMagnifierSquare === SettingsData.screenshotMagnifierSquare
         && root.pendingShowPointer === SettingsData.screenshotShowPointer
+        && root.pendingShowOcrLoading
+          === SettingsData.screenshotShowOcrLoading
         && root.pendingOcrLanguages.trim()
           === SettingsData.screenshotOcrLanguages
         && root.pendingOcrUseVlm === SettingsData.screenshotOcrUseVlm) {
@@ -98,6 +102,7 @@ BasePill {
       screenshotShowMagnifier: root.pendingShowMagnifier,
       screenshotMagnifierSquare: root.pendingMagnifierSquare,
       screenshotShowPointer: root.pendingShowPointer,
+      screenshotShowOcrLoading: root.pendingShowOcrLoading,
       screenshotOcrLanguages: root.pendingOcrLanguages.trim(),
       screenshotOcrUseVlm: root.pendingOcrUseVlm
     })) {
@@ -858,6 +863,85 @@ BasePill {
                   return
                 }
                 root.pendingOcrUseVlm = enabled
+                root.settingsError = ""
+              }
+            }
+          }
+
+          Rectangle {
+            width: parent.width
+            height: ocrLoadingToggleRow.implicitHeight + Theme.spaceS * 2
+            radius: Theme.hoverRadius
+            color: ocrLoadingToggleMouse.containsMouse
+              ? Theme.withAlpha(Theme.primary, 0.12) : "transparent"
+
+            Row {
+              id: ocrLoadingToggleRow
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Theme.spaceS
+              anchors.rightMargin: Theme.spaceS
+              spacing: Theme.spaceS
+
+              Rectangle {
+                width: 16
+                height: 16
+                radius: Theme.hoverRadius
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.pendingShowOcrLoading
+                  ? Theme.primary : "transparent"
+                border.width: 1.5
+                border.color: root.pendingShowOcrLoading
+                  ? Theme.primary : Theme.outline
+
+                Text {
+                  anchors.centerIn: parent
+                  text: "✓"
+                  visible: root.pendingShowOcrLoading
+                  color: Theme.primaryText
+                  font.pixelSize: 11
+                  font.bold: true
+                }
+              }
+
+              Column {
+                width: parent.width - 16 - Theme.spaceS
+                spacing: 2
+
+                Text {
+                  width: parent.width
+                  text: qsTr("Show text recognition loading animation")
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  width: parent.width
+                  text: qsTr("Show a loading indicator while Select text is recognizing the selected region.")
+                  color: Theme.widgetInactiveIconColor
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall - 2
+                  wrapMode: Text.WordWrap
+                }
+              }
+            }
+
+            MouseArea {
+              id: ocrLoadingToggleMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: {
+                const enabled = !root.pendingShowOcrLoading
+                if (!SettingsData.setMany({
+                  screenshotShowOcrLoading: enabled
+                })) {
+                  root.settingsError = qsTr("Could not save screenshot settings.")
+                  return
+                }
+                root.pendingShowOcrLoading = enabled
                 root.settingsError = ""
               }
             }

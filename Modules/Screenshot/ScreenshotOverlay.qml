@@ -1071,6 +1071,72 @@ PanelWindow {
       scale: 1 / root.hudZoomFactor
       transformOrigin: Item.TopLeft
       z: 50
+
+      Rectangle {
+        id: ocrLoadingIndicator
+        visible: SettingsData.screenshotShowOcrLoading
+          && ScreenshotService.screenshotOcrLoading
+          && root.selectingThisScreen
+        width: Theme.spaceXL * 11
+        height: Theme.spaceXL * 3
+        x: Math.max(Theme.spaceM, Math.min(
+          hudLayer.width - width - Theme.spaceM,
+          root.regionX + root.regionWidth / 2 - width / 2
+        ))
+        y: Math.max(Theme.spaceM, Math.min(
+          hudLayer.height - height - Theme.spaceM,
+          root.regionY + root.regionHeight / 2 - height / 2
+        ))
+        radius: Theme.cornerRadius
+        color: Theme.withAlpha(Theme.surfaceContainer, 0.94)
+        border.width: 1
+        border.color: Theme.withAlpha(Theme.outlineVariant, 0.7)
+        z: 100
+
+        Row {
+          anchors.centerIn: parent
+          spacing: Theme.spaceS
+
+          Item {
+            id: ocrLoadingSpinner
+            width: Theme.spaceL
+            height: Theme.spaceL
+
+            NumberAnimation on rotation {
+              from: 0
+              to: 360
+              duration: 900
+              loops: Animation.Infinite
+              running: ocrLoadingIndicator.visible
+            }
+
+            Repeater {
+              model: 8
+              delegate: Rectangle {
+                required property int index
+                readonly property real angle: index * Math.PI / 4
+                width: Theme.spaceXS
+                height: Theme.spaceXS
+                x: ocrLoadingSpinner.width / 2
+                  + Math.cos(angle) * Theme.spaceS - width / 2
+                y: ocrLoadingSpinner.height / 2
+                  + Math.sin(angle) * Theme.spaceS - height / 2
+                radius: Theme.pillRadius
+                color: Theme.primary
+                opacity: 0.3 + (index + 1) * 0.08
+              }
+            }
+          }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Recognizing text…")
+            color: Theme.surfaceText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+          }
+        }
+      }
     }
 
     HoverHandler {
