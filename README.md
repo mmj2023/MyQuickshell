@@ -1,6 +1,6 @@
 # MyQuickshell
 
-A self-contained desktop shell for Wayland compositors (primarily Hyprland), built with [Quickshell](https://quickshell.outfoxxed.me) (requires >= 0.3.1, Qt 6) and styled with a Material 3 theme.
+A self-contained desktop shell for Wayland compositors (primarily Hyprland), built with [Quickshell](https://quickshell.outfoxxed.me) (requires >= 0.3.1, Qt 6) and styled with a Material 3 theme. Basically the desktop shell where I threw in the whole kitchen sink if I think a feature is cool, I'll probably add it someday.
 
 ## Features
 
