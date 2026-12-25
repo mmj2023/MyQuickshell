@@ -112,6 +112,10 @@ default control style does not match the shell theme. For every such control:
 - Whenever you add or change a runtime/build dependency, document whether it is
   required or optional, what feature uses it, and its fallback behavior in
   `README.md`. Keep this rule for all AI agents and contributors.
+- Terminal PTYs must receive both cell-grid and physical device-pixel dimensions
+  through `TIOCSWINSZ` on creation and resize. Keep pixel dimensions current
+  even when the row/column count is unchanged; Kitty graphics clients rely on
+  them for valid image placement geometry.
 - For OCR features, preserve the user's selected input bounds through capture
   and processing. Verify which image region reaches OCR and assess recognition
   quality on representative images; successful execution or non-empty output

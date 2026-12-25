@@ -165,3 +165,140 @@ not dependencies or promises of exact API compatibility.
       contract; do not evaluate arbitrary provider guards per keystroke.
 - [ ] Focused tests for matching, JSONC, provider routing, completion/history,
       binding restoration, and the no-Neovim fallback.
+
+## Carved-out feature — Persistent terminal and agent session manager
+
+This is a separate feature track, not a small extension to the captured-output
+Fastfetch widget. Deliver a full session-management application, an
+interactive Quickshell drop-down, and a terminal-based TUI that attach to the
+same sessions.
+
+### Product goals
+
+- [ ] Evolve the current system-info terminal view into an interactive terminal
+      surface while preserving its configurable command and theming.
+- [ ] Provide a standalone application for browsing, creating, organizing, and
+      interacting with terminal sessions, plus a keyboard-toggleable overlay
+      usable from anywhere in the shell.
+- [ ] Provide a TUI client that runs inside an ordinary terminal and attaches
+      to the same persistent sessions as the desktop clients. It should support
+      session discovery, create/attach/detach, and keyboard-driven navigation;
+      progressively add panes, layouts, scrollback, and session operations.
+- [ ] Support simultaneous desktop and TUI clients without making any client
+      the owner of the underlying processes. Define terminal-size negotiation,
+      input/focus ownership, and what each attached client sees when another
+      client resizes a shared pane.
+- [ ] Keep sessions alive when any desktop UI or TUI client closes or detaches,
+      or the shell reloads. Define reboot/crash recovery separately: restore
+      agent sessions using their native resume support or restart recipes; do
+      not imply arbitrary processes survive a reboot.
+- [ ] Add agent-aware status and lifecycle support: working/waiting/done state,
+      native session identity, resume command, and clear restore failures.
+- [ ] Grow toward tmux/Rex/Herdr-style workflows: named project sessions,
+      panes/workspaces, session discovery, and scriptable control. Keep the
+      initial scope small and add these capabilities incrementally.
+
+### Architecture and engine decision
+
+- [ ] Separate the persistent session runtime from both UIs. It owns PTYs,
+      process/session metadata, logs, and agent integrations; the app and
+      overlay attach as clients rather than owning session lifetime. The TUI
+      must use this same runtime and attach protocol, not launch a second copy
+      of a session or make the client terminal own its lifetime.
+- [ ] Design the attached-pane rendering contract for both graphical and TUI
+      clients. Preserve terminal cell attributes, cursor state, scrollback,
+      input, resize, and terminal replies; captured plain text is not an
+      acceptable substitute for an interactive pane. Keep client-terminal
+      capabilities and limitations explicit.
+- [ ] Prototype terminal rendering and input before replacing the current
+      ANSI-output widget. Evaluate libghostty's embeddable API for an in-process
+      terminal surface; keep the terminal engine behind a replaceable boundary.
+- [ ] Treat Kitty the terminal application and Kitty terminal protocols as
+      distinct options. Kitty offers remote control of its own windows, not a
+      libghostty-style embeddable widget API; use it as a separate-window
+      frontend only if that tradeoff is acceptable. Prefer Kitty-protocol
+      support where the selected embedded engine provides it.
+- [ ] Decide whether to use tmux or another existing multiplexer for the first
+      persistent-session backend versus implementing a PTY/session service.
+      Record the choice and its limitations before committing to a backend.
+      Evaluate the TUI as a first-class attach client in that decision, not as
+      an unrelated terminal multiplexer.
+- [ ] Keep agent integrations modular and use supported hooks/APIs to save
+      session IDs, status, and resume/restart commands; do not rely solely on
+      terminal screen scraping.
+
+### Delivery sequence
+
+- [x] Initial QML/C-ABI bridge smoke: load a native QML module linked to
+      libghostty-vt; verify chunked VT/UTF-8 input, screen snapshots, cursor
+      render state, and resize.
+- [x] Headless terminal surface proof: paint Ghostty cell colors, text, styles,
+      selection, and cursor through a Qt Quick item; encode Qt keyboard input
+      with Ghostty's terminal-aware key encoder, including Kitty keyboard
+      mode; render static Kitty raw-RGBA, zlib-compressed RGB, and PNG images
+      (using a test-host PNG decoder callback) and a two-frame animation
+      scheduled through libghostty-vt's animation API; exercise OSC 52 and
+      Kitty clipboard read/write callbacks with synthetic C-ABI host data;
+      verify an externally owned test PTY round trip and terminal query
+      replies, rendered output, and geometry-driven resize offscreen. This
+      libghostty-vt surface is now loaded by the live shell and attached to
+      runtime PTYs from the Fastfetch widget; system clipboard consent remains
+      open.
+- [x] Runtime foundation prototype: provide a same-user Unix-socket protocol
+      for creating/listing/closing sessions, attaching as a single controller
+      or read-only observer, replaying bounded output history, forwarding input,
+      and resizing a PTY. The standalone runtime owns child processes outside
+      Quickshell's lifecycle. This is not yet a managed daemon, persistent
+      metadata/recovery system, or shell/TUI client.
+- [x] Cross-process renderer/runtime transport proof: attach the Ghostty VT
+      QML item to a session owned by the Python runtime; verify replay, live
+      output rendering, keyboard input, terminal query replies, and PTY resize
+      over the Unix socket. The native item is now promoted to the
+      `Modules/Terminal` shell module and can create or attach a runtime session.
+- [ ] Spike: prove an interactive terminal can render, accept keyboard input,
+      resize, and run in the current Quickshell/Wayland environment. Record
+      engine, packaging, and lifecycle constraints.
+- [x] Session foundation: define the local service/IPC protocol, session
+      metadata and persistence, attach/detach behavior, and explicit
+      shutdown/restore behavior. The runtime now has a same-user daemon startup
+      path and `myqs_nob stop` sends shutdown IPC; reboot/crash recovery remains open.
+- [x] Widget migration: the Fastfetch desktop widget supports a live
+      `interactiveTerminal` libghostty pane and a captured ANSI fallback.
+      Both modes are selectable in Desktop Widget settings; the native pane
+      creates/attaches a runtime PTY and follows geometry, input, terminal replies,
+      keyboard focus, mouse interaction, and viewport scrolling. It loads the
+      Kitty/Ghostty terminal palette and supports configurable background
+      transparency. Interactive sessions keep a shell alive after the configured
+      command exits; the configured interactive login shell loads the user's
+      normal startup files and Bash history path.
+- [ ] Full app and overlay: build both clients over the same service. The
+      overlay must acquire keyboard focus while open, release it when closed,
+      and follow the repository's layer/fullscreen rules.
+- [ ] Reusable pane foundation: extend the two-pane widget model into named,
+      splittable panes with configurable Vim-style focus bindings, shared
+      session metadata, and the same control protocol for TUI and GUI clients.
+      The runtime now owns the initial workspace split, pane/session identities,
+      and directional adjacency; the desktop widget consumes this model.
+      General split trees and layout editing/persistence remain.
+- [ ] TUI client: continue the ordinary-terminal frontend over the same session
+      service; validate attach/detach without terminating sessions, interactive
+      pane input/output, resize behavior, and coexistence with a desktop client.
+      Core runtime-workspace and pane navigation is implemented; continue toward
+      tmux-like layouts and workflows without promising feature parity prematurely.
+- [x] Core TUI navigation: list runtime-owned workspaces and pane relationships,
+      attach to the selected pane's existing session, and refresh workspace and
+      standalone session entries from the same runtime.
+- [x] Initial TUI slice: list sessions, create command sessions, control-attach
+      with PTY input/resize, observe through a read-only attachment, detach
+      with Ctrl+] while leaving the session process alive, and close a session
+      only after confirmation. Tested through a pseudo-terminal. It forwards
+      bytes to the host terminal rather than maintaining its own screen model;
+      independent rendering, scrollback, panes, and shell integration remain
+      open.
+- [ ] Agent support: add one agent integration end-to-end first, including
+      native resume and status reporting, then expand based on the integration
+      contract.
+- [ ] Add keybinding status to Settings > Diagnostics, ensure the responsible
+      service has an explicit shutdown IPC path, document runtime/build
+      dependencies and fallbacks in README.md, and add focused validation for
+      session restore, attach/detach, and terminal input/rendering.

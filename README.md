@@ -86,7 +86,17 @@ as an external provider, but may require
 human verification. Search queries go to the selected provider; site icons
 are fetched from DuckDuckGo's favicon service by hostname, and image previews
 and downloads come from the image URLs returned by SearXNG. SearXNG must have
-JSON search output enabled.
+JSON search output enabled. The optional AI web overview is disabled by default
+and can be enabled in Quick Settings; it adds linked citations, image
+references, and follow-up chat through OpenCode using OpenRouter. Connect
+OpenRouter in OpenCode (`/connect`); launcher calls use OpenCode's standalone
+mode to avoid waiting on an interactive background session. The launcher
+starts with the free `openrouter/z-ai/glm-5.3:free` model. Web results load
+independently and are not held up by AI requests; each model attempt times out
+after 45 seconds. Search queries and result snippets are sent to OpenRouter.
+If a free model times out or reports a quota/rate limit, the launcher tries up
+to three other free OpenRouter models available through `opencode models`; if
+none work, regular web results remain available.
 Recognized shell commands can also be run directly without `>`; unmatched
 searches fall back to a web search. Command mode suggests executables found on
 `PATH` and completes matching argument paths with Tab; directory completions
@@ -159,6 +169,80 @@ not an interactive terminal emulator.
 - **Required:** Quickshell 0.3.2 or newer with Qt 6 (including the
   `quickshell` and `qs` command-line tools), and a Wayland compositor
   supporting `wlr-layer-shell`.
+- **Optional terminal integration test (development only):**
+  `./myqs_nob test-ghostty-vt` uses the repository's Nob build driver to build
+  a QML extension against the pinned upstream `libghostty-vt` 1.0.0 release
+  and runs a headless integration smoke test. It requires Zig 0.17.x, a C++
+  compiler, Qt 6 Core/QML/Quick/Network development files, `pkg-config`,
+  `curl`, `tar`, and `sha256sum`; the first run fetches checksum-verified
+  source and dependency archives. This test does not change the shell runtime;
+  it verifies QML plugin loading, VT parsing, formatted screen snapshots,
+  rendered Qt Quick output, keyboard encoding, geometry-driven resizing, and a
+  test-owned PTY input/output round trip, including terminal query replies. It
+  also starts the Python session runtime and attaches the QML terminal item to a
+  real PTY session, checking replayed output, terminal query replies, keyboard
+  input, and resize across the Unix-socket protocol. The successful build
+  promotes the native item to `Modules/Terminal`. The Fastfetch desktop widget
+  can switch between this live libghostty session renderer and its captured
+  ANSI fallback through Desktop Widget settings. Interactive mode keeps a shell
+  alive after the initial command, accepts keyboard input and mouse focus, and
+  supports native viewport scrolling with the mouse wheel. It loads the existing
+  Kitty/Ghostty terminal palette and exposes configurable terminal transparency.
+  Interactive widgets use a top Fastfetch pane and a bottom configured
+  login-shell pane; Ctrl+H/J/K/L moves focus by default, and the bindings are
+  configurable under Settings.
+  The pane layout and directional adjacency come from a workspace model owned
+  by the terminal runtime; the widget only renders and attaches to its pane
+  sessions. The shell uses the configured interactive login shell, loads the
+  user's normal startup files, and uses the normal Bash history file.
+  It also checks
+  Kitty keyboard-mode encoding and static Kitty graphics placement from raw
+  RGBA, zlib-compressed RGB, and PNG-formatted data, plus two-frame animation
+  playback scheduled through libghostty-vt's animation API. The PNG check
+  installs a Qt-based decoder through libghostty-vt's host callback; it is
+  test-only. A separate C-ABI probe exercises OSC 52 and Kitty clipboard
+  read/write callbacks with synthetic contents; the QML item does not connect
+  these callbacks to a real desktop clipboard or provide consent UI. Parsed
+  OSC 8 hyperlinks are not exposed as interactive links. The QML item itself
+  does not own PTYs or processes; persistent session management remains a
+  separate service/runtime task. `TerminalSessionService` ensures the optional
+  runtime daemon is available and supplies its socket path to shell clients.
+  `./myqs_nob stop` sends the runtime shutdown IPC before stopping Quickshell.
+- **Terminal session runtime prototype (optional):** Python 3 runs
+  `Services/TerminalSessionRuntime.py` with only standard-library modules.
+  Start it in a separate terminal with
+  `python3 Services/TerminalSessionRuntime.py serve`; use `list`,
+  `list-workspaces`, `new`, `workspace-create`, `close`, and `stop` subcommands
+  to inspect and manage sessions (`close` and `stop` terminate the associated
+  processes). The runtime owns workspace split ratios, pane/session identities,
+  and directional adjacency; GUI clients consume that model rather than
+  defining their own pane graph. Runtime PTY children reset Python's ignored
+  `SIGPIPE` disposition and strip inherited Kitty/tmux/WezTerm identity so
+  shell profile hooks behave as they do in a real terminal. The default local
+  socket is under
+  `$XDG_RUNTIME_DIR/myquickshell/` (or the user cache directory when
+  `XDG_RUNTIME_DIR` is unset), and is restricted to the current user. The
+  runtime owns PTYs independently of Quickshell, so sessions survive shell
+  reloads while the runtime remains running. `./myqs_nob test-terminal-runtime`
+  exercises PTY creation, output replay, controller/read-only attach modes,
+  input, resize, replay limits, and the TUI attach/detach path. This is an early
+  protocol/runtime/TUI prototype. The QML shell starts/owns it through
+  `TerminalSessionService` and the desktop terminal pane attaches through
+  `Modules/Terminal`. Output
+  replay is stored in private temporary files, limited to 256 MiB per session
+  by default, and removed when the runtime exits; attaching is refused if the
+  history limit is exceeded. Runtime exit or system reboot does not preserve
+  arbitrary child processes. An initial TUI client is available with
+  `python3 Services/TerminalSessionTui.py`: use `j`/`k` and Enter to choose a
+  controlling attachment, `v` for a read-only attachment, `n` to create a
+  command session, `r` to refresh, `x` then `y` to confirm closing a session,
+  and Ctrl+] to detach without terminating it. Runtime-owned workspaces and
+  their panes are listed first; selecting a pane attaches to its existing
+  session, while ungrouped sessions remain available below. The TUI sends
+  session output directly to the host terminal, which supplies rendering and
+  protocol support; it still has no independent screen model or scrollback
+  navigation. A control attachment owns input and terminal resize until detach;
+  read-only attachments may coexist with that controller.
 - **Optional:** `fastfetch` is the default command for the system-info desktop
   widget. If it is unavailable, the widget displays the command error; users
   can set another installed command in Quick Settings → Desktop Widgets.
@@ -197,7 +281,14 @@ not an interactive terminal emulator.
   `find` supports file search and command suggestions; `curl` fetches web/image
   results from the selected provider,
   and `xdg-open` opens web and file results. SearXNG is the default local
-  provider;
+  provider. Optional OpenCode CLI access with an authenticated OpenRouter
+  account enables AI overviews and follow-up chat when the Quick Settings
+  toggle is on. The launcher sends search queries and result snippets to
+  OpenRouter, starts with `openrouter/z-ai/glm-5.3:free`, and retries model
+  timeouts and quota/rate-limit errors with up to three other free OpenRouter
+  models available through `opencode models`. It resolves OpenCode from `PATH`
+  or common NVM install locations; regular search remains usable if OpenCode
+  or OpenRouter is unavailable;
   GNU `date`, `env`, and the `sha*sum` utilities from coreutils power the
   optional date/time and text-hash runners; those runners report an error if
   unavailable.
@@ -312,15 +403,26 @@ not an interactive terminal emulator.
   control remains Unix-socket based.
   `qs ipc call notification-focus focusLatest` requests the same focus
   resolution for the most recently received notification.
-- **Hardware media and brightness keys:** On Hyprland, MyQuickshell installs
-  configurable volume, output/microphone mute, monitor and keyboard backlight,
-  and MPRIS playback shortcuts. PipeWire and MPRIS actions use Quickshell's
-  native services. `brightnessctl` is optional and is used by the brightness
-  controls when available; without a controllable backlight device, the other
-  media controls continue to work and brightness actions report that they are
-  unavailable. Shortcuts are configurable and conflict-checked in
-  Settings > Diagnostics. The corresponding DMS hardware-key binds in the
-  Hyprland Lua config should remain commented to avoid duplicate actions.
+- **Hardware media and brightness keys:** On Hyprland, MyQuickshell checks
+  existing runtime and Lua-config bindings before installing its configurable
+  volume, output/microphone mute, monitor and keyboard backlight, and MPRIS
+  playback shortcuts. Existing matching bindings are left untouched. When
+  DMS is running, its default media and monitor-brightness bindings are used
+  instead. OSDs observe PipeWire volume/mute and MPRIS playback state directly,
+  and observe backlight changes through udev, regardless of whether changes
+  come from MyQuickshell, DMS, `wpctl`, a media player, or another controller.
+  MyQuickshell fallback bindings are temporary and require the shell to be
+  running; DMS or system-configured bindings continue to work without it.
+  Shortcuts and their status are shown in Settings > Diagnostics. Quick Settings
+  has independent volume, microphone, screen-brightness, keyboard-backlight,
+  and media-playback OSD toggles, plus a master display toggle. Media-playback
+  tracking is off by default.
+  `brightnessctl` is optional and is used by the brightness controls when
+  available; without a controllable backlight device, the other media controls
+  continue to work and brightness actions report that they are unavailable.
+  `udevadm` (from systemd) is optional and enables brightness OSD updates for
+  external backlight changes; without it, brightness OSDs still update after
+  MyQuickshell's own brightness actions.
 - **Screenshot tool:** On Hyprland, `Super+Shift+S` opens a layer-shell
   selector using Quickshell's Wayland screencopy support. The bar's Screenshot
   button starts capture on left click and opens its settings on right click.
