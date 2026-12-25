@@ -32,7 +32,9 @@ Singleton {
       defaultConfig: {
         x: 0.20, y: 0.50, width: 0.76, height: 0.48,
         clickThrough: true, command: "fastfetch",
-        intervalSeconds: 60, maxRuns: 0
+        intervalSeconds: 60, maxRuns: 0, showHeader: true,
+        interactiveTerminal: true, terminalOpacity: 0.85,
+        dynamicFontSize: true
       }
     })
   }

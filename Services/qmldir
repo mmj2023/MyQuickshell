@@ -9,6 +9,7 @@ singleton NotesService 1.0 NotesService.qml
 singleton SystemStatsService 1.0 SystemStatsService.qml
 DesktopWidgetCommandService 1.0 DesktopWidgetCommandService.qml
 singleton DesktopWidgetTerminalTheme 1.0 DesktopWidgetTerminalTheme.qml
+singleton TerminalSessionService 1.0 TerminalSessionService.qml
 singleton NativeBuildService 1.0 NativeBuildService.qml
 singleton SettingsPanelService 1.0 SettingsPanelService.qml
 singleton HeadphoneVolumeService 1.0 HeadphoneVolumeService.qml

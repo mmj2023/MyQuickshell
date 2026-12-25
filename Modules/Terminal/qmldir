@@ -1,0 +1,3 @@
+module qs.Modules.Terminal
+plugin myqs_ghostty_terminal
+TerminalPane 1.0 TerminalPane.qml

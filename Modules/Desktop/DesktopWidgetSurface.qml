@@ -17,6 +17,8 @@ Item {
   readonly property var definition: instance
     ? DesktopWidgetRegistry.getWidget(instance.widgetType) : null
   readonly property bool clickThrough: config.clickThrough !== false
+    && !(instance && instance.widgetType === "systemInfo"
+      && config.interactiveTerminal === true)
 
   function normalizedValue(key, fallback) {
     const value = Number(config[key])
