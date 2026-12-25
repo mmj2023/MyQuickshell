@@ -38,6 +38,7 @@ var SPEC = {
     notificationSoundsEnabled: { def: true },
     notificationFocusTmuxFallback: { def: true },
     notificationToastsOverFullscreen: { def: false },
+    notificationPersistentToastAutoHide: { def: true },
     lockScreenBlurEnabled: { def: true },
     lockScreenContentSafeBlur: { def: true },
     lockScreenBackgroundSource: { def: "screen" },
@@ -65,6 +66,7 @@ var SPEC = {
     launcherHistoryOnlyWhenAmbiguous: { def: true },
     launcherBlurHistoryResults: { def: true },
     launcherFileSearchEnabled: { def: false },
+    launcherWebAiEnabled: { def: false },
     launcherWebSearchProvider: { def: "searxng" },
     launcherSearxngUrl: { def: "http://127.0.0.1:6060" },
 
@@ -119,6 +121,14 @@ var SPEC = {
     desktopIconTheme: { def: "system" },
     desktopIconsVisible: { def: true },
     desktopIconPositions: { def: {} },
+    terminalPaneBindings: {
+        def: {
+            left: "CTRL+H",
+            down: "CTRL+J",
+            up: "CTRL+K",
+            right: "CTRL+L"
+        }
+    },
     desktopWidgetInstances: {
         def: [
             {
@@ -136,7 +146,9 @@ var SPEC = {
                 config: {
                     x: 0.20, y: 0.50, width: 0.76, height: 0.48,
                     clickThrough: true, command: "fastfetch",
-                    intervalSeconds: 60, maxRuns: 0
+                    intervalSeconds: 60, maxRuns: 0,
+                    interactiveTerminal: true, terminalOpacity: 0.85,
+                    dynamicFontSize: true
                 }
             }
         ]
@@ -156,6 +168,7 @@ var SPEC = {
     screenshotShowMagnifier: { def: true },
     screenshotMagnifierSquare: { def: false },
     screenshotShowPointer: { def: true },
+    screenshotShowOcrLoading: { def: true },
     screenshotOcrLanguages: { def: "eng" },
     screenshotOcrUseVlm: { def: false },
     windowSwitcherShortcut: { def: "ALT + Tab" },
@@ -171,6 +184,12 @@ var SPEC = {
     mediaPlayPauseShortcut: { def: "XF86AudioPlay" },
     mediaPauseShortcut: { def: "XF86AudioPause" },
     mediaNextShortcut: { def: "XF86AudioNext" },
+    mediaVolumeOsdEnabled: { def: true },
+    mediaMicrophoneOsdEnabled: { def: true },
+    mediaBrightnessOsdEnabled: { def: true },
+    mediaKeyboardBrightnessOsdEnabled: { def: true },
+    mediaPlaybackOsdEnabled: { def: false },
+    mediaOsdShowingEnabled: { def: true },
     barSpacing: { def: 0 },
     barInnerPadding: { def: -2 },
     barPosition: { def: 1 },

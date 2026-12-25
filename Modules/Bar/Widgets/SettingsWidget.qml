@@ -587,15 +587,33 @@ BasePill {
       WindowSwitcherService.cancelShortcutCapture()
   }
 
+  function syncPanelServices() {
+    if (root.wifiDevice)
+      root.wifiDevice.scannerEnabled = root.activeQuickSection === "wifi"
+    if (root.adapter)
+      root.adapter.discovering = root.activeQuickSection === "bluetooth"
+  }
+
+  function resetPanelState() {
+    root.cancelShortcutCaptures()
+    root.activeQuickSection = ""
+    root.pendingNetwork = null
+    root.networkPassword = ""
+    root.connectionError = ""
+    if (root.wifiDevice)
+      root.wifiDevice.scannerEnabled = false
+    if (root.adapter)
+      root.adapter.discovering = false
+  }
+
   PopupWindow {
     id: settingsPopup
     anchor.window: root.barWindow
     anchor.rect.x: root.popupX
     anchor.rect.y: root.popupY
-    visible: root.panelOpen
+    visible: root.panelOpen && !ScreenshotService.liveAnnotationActive
     grabFocus: true
     color: "transparent"
-    surfaceFormat.opaque: false
     implicitWidth: Math.min(380, root.parentScreen ? root.parentScreen.width - 24 : 380)
     implicitHeight: Math.min(
       settingsColumn.implicitHeight + 28,
@@ -604,27 +622,48 @@ BasePill {
 
     onVisibleChanged: {
       if (visible) {
-        if (root.wifiDevice)
-          root.wifiDevice.scannerEnabled = root.activeQuickSection === "wifi"
-        if (root.adapter)
-          root.adapter.discovering = root.activeQuickSection === "bluetooth"
-      } else {
-        root.cancelShortcutCaptures()
+        root.syncPanelServices()
+      } else if (!ScreenshotService.liveAnnotationActive) {
         root.panelOpen = false
-        root.activeQuickSection = ""
-        root.pendingNetwork = null
-        root.networkPassword = ""
-        root.connectionError = ""
-        if (root.wifiDevice)
-          root.wifiDevice.scannerEnabled = false
-        if (root.adapter)
-          root.adapter.discovering = false
+        root.resetPanelState()
       }
+    }
+  }
 
+  PanelWindow {
+    id: settingsOverlay
+    screen: root.parentScreen || Quickshell.screens[0]
+    anchors {
+      top: true
+      left: true
+    }
+    margins {
+      top: root.popupY
+      left: root.popupX
+    }
+    visible: root.panelOpen && ScreenshotService.liveAnnotationActive
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    surfaceFormat.opaque: false
+    WlrLayershell.namespace: "myquickshell-quick-settings"
+    WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+      ? WlrLayer.Top : WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    implicitWidth: settingsPopup.implicitWidth
+    implicitHeight: settingsPopup.implicitHeight
+
+    onVisibleChanged: {
+      if (visible) {
+        root.syncPanelServices()
+      } else if (!root.panelOpen) {
+        root.resetPanelState()
+      }
     }
 
     Rectangle {
       id: settingsSurface
+      parent: ScreenshotService.liveAnnotationActive
+        ? settingsOverlay.contentItem : settingsPopup.contentItem
       anchors.fill: parent
       focus: settingsPopup.visible
       Keys.priority: Keys.BeforeItem
@@ -692,6 +731,41 @@ BasePill {
                 root.panelOpen = false
                 LockScreenService.activate()
               }
+            }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Theme.spaceXS
+
+            Text {
+              width: parent.width
+              text: qsTr("Terminal pane navigation")
+              color: Theme.surfaceText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              font.weight: Font.DemiBold
+            }
+
+            Text {
+              width: parent.width
+              text: qsTr("Left: %1  Down: %2  Up: %3  Right: %4")
+                .arg(SettingsData.terminalPaneBindings.left)
+                .arg(SettingsData.terminalPaneBindings.down)
+                .arg(SettingsData.terminalPaneBindings.up)
+                .arg(SettingsData.terminalPaneBindings.right)
+              color: Theme.surfaceVariantText
+              font.family: Theme.monoFontFamily
+              font.pixelSize: Theme.fontSizeSmall
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              width: parent.width
+              text: qsTr("Status: active inside the interactive terminal widget")
+              color: Theme.surfaceVariantText
+              font.family: Theme.fontFamily
+              font.pixelSize: Theme.fontSizeSmall
             }
           }
 
@@ -890,6 +964,242 @@ BasePill {
                   onEditingFinished: DesktopWidgetRegistry.updateConfig(
                     widgetRow.modelData.id, { command: text.trim() }
                   )
+                }
+              }
+            }
+
+            QuickSettingsTile {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+              width: parent.width
+              height: 58
+              iconName: "info"
+              title: qsTr("Show system info header")
+              subtitle: widgetRow.modelData.config
+                && widgetRow.modelData.config.showHeader === false
+                ? qsTr("Title, command, and status hidden")
+                : qsTr("Title, command, and status shown")
+              active: !widgetRow.modelData.config
+                || widgetRow.modelData.config.showHeader !== false
+              onClicked: DesktopWidgetRegistry.updateConfig(
+                widgetRow.modelData.id,
+                { showHeader: widgetRow.modelData.config
+                  && widgetRow.modelData.config.showHeader === false }
+              )
+            }
+
+            Row {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+                && widgetRow.modelData.config
+                && widgetRow.modelData.config.interactiveTerminal === true
+              width: parent.width
+              height: Theme.spaceXL * 2
+              spacing: Theme.spaceXS
+
+              Repeater {
+                model: [
+                  { key: "left", label: qsTr("Left") },
+                  { key: "down", label: qsTr("Down") },
+                  { key: "up", label: qsTr("Up") },
+                  { key: "right", label: qsTr("Right") }
+                ]
+
+                delegate: Rectangle {
+                  required property var modelData
+                  width: (parent.width - parent.parent.spacing * 3) / 4
+                  height: parent.height
+                  radius: Theme.cornerRadius
+                  color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.55)
+
+                  Column {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceXS
+                    spacing: Theme.spaceXXS
+
+                    Text {
+                      width: parent.width
+                      text: modelData.label
+                      color: Theme.widgetInactiveIconColor
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall - 2
+                    }
+
+                    TextInput {
+                      width: parent.width
+                      text: SettingsData.terminalPaneBindings
+                        ? (SettingsData.terminalPaneBindings[modelData.key] || "")
+                        : ""
+                      color: Theme.surfaceText
+                      font.family: Theme.monoFontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      selectByMouse: true
+                      onEditingFinished: {
+                        const next = Object.assign(
+                          {}, SettingsData.terminalPaneBindings || {})
+                        next[modelData.key] = text.trim().toUpperCase()
+                        SettingsData.set("terminalPaneBindings", next)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            QuickSettingsTile {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+              width: parent.width
+              height: 58
+              iconName: "terminal"
+              title: qsTr("Interactive terminal renderer")
+              subtitle: widgetRow.modelData.config
+                && widgetRow.modelData.config.interactiveTerminal === true
+                ? qsTr("Libghostty session rendering")
+                : qsTr("Captured ANSI fallback")
+              active: widgetRow.modelData.config
+                && widgetRow.modelData.config.interactiveTerminal === true
+              onClicked: DesktopWidgetRegistry.updateConfig(
+                widgetRow.modelData.id,
+                { interactiveTerminal: !(widgetRow.modelData.config
+                  && widgetRow.modelData.config.interactiveTerminal === true) }
+              )
+            }
+
+            QuickSettingsTile {
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+                  && widgetRow.modelData.config
+                  && widgetRow.modelData.config.interactiveTerminal === true
+              width: parent.width
+              height: 58
+              iconName: "format_size"
+              title: qsTr("Adaptive Fastfetch font")
+              subtitle: !widgetRow.modelData.config
+                  || widgetRow.modelData.config.dynamicFontSize !== false
+                  ? qsTr("Fits the font to widget size")
+                  : qsTr("Fixed theme font size")
+              active: !widgetRow.modelData.config
+                  || widgetRow.modelData.config.dynamicFontSize !== false
+              onClicked: {
+                  const config = widgetRow.modelData.config || ({})
+                  DesktopWidgetRegistry.updateConfig(
+                    widgetRow.modelData.id,
+                    { dynamicFontSize: config.dynamicFontSize === false }
+                  )
+              }
+            }
+
+            Rectangle {
+              id: terminalOpacityTile
+              visible: widgetRow.modelData.widgetType === "systemInfo"
+                && widgetRow.modelData.config
+                && widgetRow.modelData.config.interactiveTerminal === true
+              width: parent.width
+              height: opacityContent.implicitHeight + Theme.spaceM
+              radius: Theme.cornerRadius
+              color: Theme.withAlpha(
+                terminalOpacitySlider.value < 1
+                  ? Theme.primary : Theme.surfaceContainerHigh,
+                terminalOpacitySlider.value < 1 ? 0.22 : 0.55)
+              border.width: 1
+              border.color: Theme.withAlpha(
+                terminalOpacitySlider.value < 1
+                  ? Theme.primary : Theme.outlineVariant, 0.35)
+
+              Column {
+                id: opacityContent
+                anchors.fill: parent
+                anchors.margins: Theme.spaceS
+                spacing: Theme.spaceXS
+
+                Row {
+                  width: parent.width
+                  height: 24
+                  spacing: Theme.spaceXS
+
+                  DmsIcon {
+                    id: terminalOpacityIcon
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "blur_on"
+                    size: 24
+                    color: terminalOpacitySlider.value < 1
+                      ? Theme.primary : Theme.widgetIconColor
+                  }
+
+                  Text {
+                    width: parent.width - terminalOpacityIcon.width
+                      - terminalOpacityValue.implicitWidth - parent.spacing * 2
+                    text: qsTr("Terminal transparency")
+                    color: Theme.widgetTextColor
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Text {
+                    id: terminalOpacityValue
+                    text: qsTr("%1%").arg(
+                      Math.round(terminalOpacitySlider.value * 100))
+                    color: Theme.widgetInactiveIconColor
+                    font.family: Theme.monoFontFamily
+                    font.pixelSize: Theme.fontSizeSmall - 1
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+
+                Slider {
+                  id: terminalOpacitySlider
+                  property bool changedByUser: false
+                  width: parent.width
+                  height: 24
+                  from: 0
+                  to: 1
+                  stepSize: 0.01
+                  value: {
+                    const value = Number(widgetRow.modelData.config.terminalOpacity)
+                    return Number.isFinite(value)
+                      ? Math.max(0, Math.min(1, value)) : 0.85
+                  }
+                  onMoved: changedByUser = true
+                  onPressedChanged: {
+                    if (!pressed && changedByUser) {
+                      changedByUser = false
+                      DesktopWidgetRegistry.updateConfig(
+                        widgetRow.modelData.id,
+                        { terminalOpacity: value }
+                      )
+                    }
+                  }
+
+                  background: Rectangle {
+                    x: terminalOpacitySlider.leftPadding
+                    y: terminalOpacitySlider.topPadding
+                      + terminalOpacitySlider.availableHeight / 2 - height / 2
+                    width: terminalOpacitySlider.availableWidth
+                    height: 4
+                    radius: Theme.pillRadius
+                    color: Theme.surfaceContainerHighest
+
+                    Rectangle {
+                      width: terminalOpacitySlider.visualPosition * parent.width
+                      height: parent.height
+                      radius: Theme.pillRadius
+                      color: Theme.primary
+                    }
+                  }
+
+                  handle: Rectangle {
+                    x: terminalOpacitySlider.leftPadding
+                      + terminalOpacitySlider.visualPosition
+                        * (terminalOpacitySlider.availableWidth - width)
+                    y: terminalOpacitySlider.topPadding
+                      + terminalOpacitySlider.availableHeight / 2 - height / 2
+                    implicitWidth: 14
+                    implicitHeight: 14
+                    radius: Theme.pillRadius
+                    color: Theme.primary
+                    border.width: 1
+                    border.color: Theme.primaryText
+                  }
                 }
               }
             }
@@ -2737,6 +3047,21 @@ BasePill {
         QuickSettingsTile {
           width: parent.width
           height: 58
+          iconName: "auto_awesome"
+          title: "AI web overview"
+          subtitle: SettingsData.launcherWebAiEnabled
+            ? "OpenRouter overview and follow-up chat"
+            : "Off · web search works independently"
+          active: SettingsData.launcherWebAiEnabled
+          onClicked: SettingsData.set(
+            "launcherWebAiEnabled",
+            !SettingsData.launcherWebAiEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
           iconName: "search"
           title: "Web search provider"
           subtitle: SettingsData.launcherWebSearchProvider === "duckduckgo"
@@ -2937,6 +3262,105 @@ BasePill {
           }
         }
 
+        Text {
+          width: parent.width
+          text: qsTr("Media OSDs")
+          color: Theme.widgetTextColor
+          font.family: Theme.fontFamily
+          font.pixelSize: Theme.fontSizeMedium
+          font.weight: Font.DemiBold
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "volume_up"
+          title: qsTr("Track volume changes")
+          subtitle: SettingsData.mediaVolumeOsdEnabled
+            ? qsTr("Show output volume and mute changes")
+            : qsTr("Off · volume changes won't be tracked or shown")
+          active: SettingsData.mediaVolumeOsdEnabled
+          onClicked: SettingsData.set(
+            "mediaVolumeOsdEnabled",
+            !SettingsData.mediaVolumeOsdEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "mic"
+          title: qsTr("Track microphone mute")
+          subtitle: SettingsData.mediaMicrophoneOsdEnabled
+            ? qsTr("Show microphone mute changes")
+            : qsTr("Off · microphone changes won't be tracked or shown")
+          active: SettingsData.mediaMicrophoneOsdEnabled
+          onClicked: SettingsData.set(
+            "mediaMicrophoneOsdEnabled",
+            !SettingsData.mediaMicrophoneOsdEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "brightness_6"
+          title: qsTr("Track screen brightness")
+          subtitle: SettingsData.mediaBrightnessOsdEnabled
+            ? qsTr("Show external and shortcut brightness changes")
+            : qsTr("Off · screen brightness changes won't be tracked or shown")
+          active: SettingsData.mediaBrightnessOsdEnabled
+          onClicked: SettingsData.set(
+            "mediaBrightnessOsdEnabled",
+            !SettingsData.mediaBrightnessOsdEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "keyboard"
+          title: qsTr("Track keyboard backlight")
+          subtitle: SettingsData.mediaKeyboardBrightnessOsdEnabled
+            ? qsTr("Show external and shortcut brightness changes")
+            : qsTr("Off · keyboard brightness changes won't be tracked or shown")
+          active: SettingsData.mediaKeyboardBrightnessOsdEnabled
+          onClicked: SettingsData.set(
+            "mediaKeyboardBrightnessOsdEnabled",
+            !SettingsData.mediaKeyboardBrightnessOsdEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "music_note"
+          title: qsTr("Track media playback")
+          subtitle: SettingsData.mediaPlaybackOsdEnabled
+            ? qsTr("Show play, pause, and track changes")
+            : qsTr("Off by default · media playback changes won't be shown")
+          active: SettingsData.mediaPlaybackOsdEnabled
+          onClicked: SettingsData.set(
+            "mediaPlaybackOsdEnabled",
+            !SettingsData.mediaPlaybackOsdEnabled
+          )
+        }
+
+        QuickSettingsTile {
+          width: parent.width
+          height: 58
+          iconName: "notifications"
+          title: qsTr("Show media OSDs")
+          subtitle: SettingsData.mediaOsdShowingEnabled
+            ? qsTr("Show change and shortcut feedback")
+            : qsTr("Off · all media OSDs are hidden")
+          active: SettingsData.mediaOsdShowingEnabled
+          onClicked: SettingsData.set(
+            "mediaOsdShowingEnabled",
+            !SettingsData.mediaOsdShowingEnabled
+          )
+        }
+
         Rectangle {
           width: parent.width
           height: diagnosticsColumn.implicitHeight + Theme.spaceM * 2
@@ -3135,7 +3559,7 @@ BasePill {
     anchor.window: root.barWindow
     anchor.rect.x: root.colorPickerX
     anchor.rect.y: root.colorPickerY
-    visible: root.colorPickerOpen
+    visible: root.colorPickerOpen && !ScreenshotService.liveAnnotationActive
     grabFocus: true
     color: "transparent"
     implicitWidth: Math.min(360, root.parentScreen ? root.parentScreen.width - 24 : 360)
@@ -3145,16 +3569,43 @@ BasePill {
     )
 
     onVisibleChanged: {
-      if (!visible)
+      if (!visible && !ScreenshotService.liveAnnotationActive)
         root.colorPickerOpen = false
     }
+  }
 
-    ColorPickerPanel {
-      id: colorPickerPanel
-      width: colorPickerPopup.width
-      height: colorPickerPopup.height
-      onCloseRequested: root.colorPickerOpen = false
+  PanelWindow {
+    id: colorPickerOverlay
+    screen: root.parentScreen || Quickshell.screens[0]
+    anchors {
+      top: true
+      left: true
     }
+    margins {
+      top: root.colorPickerY
+      left: root.colorPickerX
+    }
+    visible: root.colorPickerOpen && ScreenshotService.liveAnnotationActive
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    surfaceFormat.opaque: false
+    WlrLayershell.namespace: "myquickshell-quick-settings-color-picker"
+    WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+      ? WlrLayer.Top : WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    implicitWidth: colorPickerPopup.implicitWidth
+    implicitHeight: colorPickerPopup.implicitHeight
+  }
+
+  ColorPickerPanel {
+    id: colorPickerPanel
+    parent: ScreenshotService.liveAnnotationActive
+      ? colorPickerOverlay.contentItem : colorPickerPopup.contentItem
+    width: ScreenshotService.liveAnnotationActive
+      ? colorPickerOverlay.width : colorPickerPopup.width
+    height: ScreenshotService.liveAnnotationActive
+      ? colorPickerOverlay.height : colorPickerPopup.height
+    onCloseRequested: root.colorPickerOpen = false
   }
 
   function volumeIcon() {

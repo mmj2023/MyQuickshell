@@ -56,6 +56,7 @@ Singleton {
   property bool notificationSoundsEnabled: true
   property bool notificationFocusTmuxFallback: true
   property bool notificationToastsOverFullscreen: false
+  property bool notificationPersistentToastAutoHide: true
   property bool lockScreenBlurEnabled: true
   property bool lockScreenContentSafeBlur: true
   property string lockScreenBackgroundSource: "screen"
@@ -79,6 +80,7 @@ Singleton {
   property bool launcherHistoryOnlyWhenAmbiguous: true
   property bool launcherBlurHistoryResults: true
   property bool launcherFileSearchEnabled: false
+  property bool launcherWebAiEnabled: false
   property string launcherWebSearchProvider: "searxng"
   property string launcherSearxngUrl: "http://127.0.0.1:6060"
   property var barLeftWidgets: Util.cloneDef(Spec.SPEC["barLeftWidgets"].def)
@@ -103,6 +105,8 @@ Singleton {
   property string desktopIconTheme: "system"
   property bool desktopIconsVisible: true
   property var desktopIconPositions: ({})
+  property var terminalPaneBindings:
+    Util.cloneDef(Spec.SPEC["terminalPaneBindings"].def)
   property var desktopWidgetInstances: Util.cloneDef(Spec.SPEC["desktopWidgetInstances"].def)
   property string desktopPointerTarget: "desktop"
   property string wallpaperShortcut: ""
@@ -119,6 +123,7 @@ Singleton {
   property bool screenshotShowMagnifier: true
   property bool screenshotMagnifierSquare: false
   property bool screenshotShowPointer: true
+  property bool screenshotShowOcrLoading: true
   property string screenshotOcrLanguages: "eng"
   property bool screenshotOcrUseVlm: false
   property string windowSwitcherShortcut: "ALT + Tab"
@@ -134,6 +139,12 @@ Singleton {
   property string mediaPlayPauseShortcut: "XF86AudioPlay"
   property string mediaPauseShortcut: "XF86AudioPause"
   property string mediaNextShortcut: "XF86AudioNext"
+  property bool mediaVolumeOsdEnabled: true
+  property bool mediaMicrophoneOsdEnabled: true
+  property bool mediaBrightnessOsdEnabled: true
+  property bool mediaKeyboardBrightnessOsdEnabled: true
+  property bool mediaPlaybackOsdEnabled: false
+  property bool mediaOsdShowingEnabled: true
   property int barSpacing: 0
   property int barInnerPadding: -2
   property int barPosition: 1
