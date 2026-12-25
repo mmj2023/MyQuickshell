@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import Quickshell.Widgets
 import qs.Common
 import qs.Modules.Bar.Widgets
@@ -70,7 +71,7 @@ BasePill {
         contrast: 1
       }
     }
-    }
+  }
   }
 
   PopupWindow {
@@ -78,7 +79,7 @@ BasePill {
     anchor.window: root.barWindow
     anchor.rect.x: root.powerMenuX
     anchor.rect.y: root.powerMenuY
-    visible: root.powerMenuOpen
+    visible: root.powerMenuOpen && !ScreenshotService.liveAnnotationActive
     grabFocus: true
     color: "transparent"
     surfaceFormat.opaque: false
@@ -88,9 +89,37 @@ BasePill {
     onVisibleChanged: {
       if (visible)
         Qt.callLater(powerMenuColumn.forceActiveFocus)
+      else if (!ScreenshotService.liveAnnotationActive)
+        root.powerMenuOpen = false
     }
+  }
 
-    Rectangle {
+  PanelWindow {
+    id: powerOverlay
+    screen: root.parentScreen || Quickshell.screens[0]
+    anchors {
+      top: true
+      left: true
+    }
+    margins {
+      top: root.powerMenuY
+      left: root.powerMenuX
+    }
+    visible: root.powerMenuOpen && ScreenshotService.liveAnnotationActive
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    surfaceFormat.opaque: false
+    WlrLayershell.namespace: "myquickshell-power-menu"
+    WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+      ? WlrLayer.Top : WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    implicitWidth: powerPopup.implicitWidth
+    implicitHeight: powerPopup.implicitHeight
+  }
+
+  Rectangle {
+    parent: ScreenshotService.liveAnnotationActive
+      ? powerOverlay.contentItem : powerPopup.contentItem
       anchors.fill: parent
       radius: Theme.cornerRadius
       color: Theme.withAlpha(
@@ -183,7 +212,6 @@ BasePill {
                     LockScreenService.powerAction(modelData.action)
                   }
                 }
-              }
             }
           }
         }

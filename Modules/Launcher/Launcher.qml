@@ -156,7 +156,7 @@ Item {
                       text: resultRow.modelData.glyph || ""
                       color: Theme.surfaceText
                       font.family: Theme.fontFamily
-                      font.pixelSize: Theme.fontSizeLarge
+                      font.pixelSize: Theme.fontSizeMedium
                       horizontalAlignment: Text.AlignHCenter
                       verticalAlignment: Text.AlignVCenter
                     }
@@ -167,7 +167,7 @@ Item {
                         && !resultLogoImage.visible
                       anchors.centerIn: parent
                       implicitSize: Theme.spaceXL
-                      asynchronous: true
+                      asynchronous: false
                       source: {
                         const item = resultRow.modelData
                         if (item.kind === "file") {
@@ -601,6 +601,201 @@ Item {
               width: parent.width
               height: 1
               color: Theme.withAlpha(Theme.outlineVariant, 0.5)
+            }
+
+            Column {
+              id: webAiOverview
+              width: parent.width
+              spacing: Theme.spaceXS
+              visible: LauncherService.query.trim().startsWith("@")
+                && LauncherService.webAiQuery
+                  === LauncherService.query.trim().slice(1).trim()
+                    .replace(/^!\s*/, "")
+                && (LauncherService.webAiPending
+                  || LauncherService.webAiStatus !== ""
+                  || LauncherService.webAiThinking !== ""
+                  || LauncherService.webAiSummary !== ""
+                  || LauncherService.webAiMessages.length > 0)
+
+              Text {
+                width: parent.width
+                text: LauncherService.webAiActiveModel
+                  ? qsTr("AI Overview · %1").arg(
+                    LauncherService.webAiActiveModel
+                  )
+                  : qsTr("AI Overview · OpenRouter")
+                color: Theme.primary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+              }
+
+              Flickable {
+                id: webAiConversationViewport
+                width: parent.width
+                height: Math.min(
+                  webAiConversationContent.implicitHeight,
+                  Theme.spaceXL * 12
+                )
+                visible: webAiConversationContent.implicitHeight > 0
+                clip: true
+                contentWidth: width
+                contentHeight: webAiConversationContent.implicitHeight
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                rightMargin: Theme.spaceS
+
+                Column {
+                  id: webAiConversationContent
+                  width: webAiConversationViewport.width
+                  spacing: Theme.spaceXS
+                  onImplicitHeightChanged: {
+                    if (webAiConversationViewport.contentHeight
+                        > webAiConversationViewport.height) {
+                      webAiConversationViewport.contentY =
+                        webAiConversationViewport.contentHeight
+                        - webAiConversationViewport.height
+                    }
+                  }
+
+                  Text {
+                    width: parent.width
+                    visible: LauncherService.webAiThinking !== ""
+                    text: qsTr("Thought process: %1")
+                      .arg(LauncherService.webAiThinking)
+                    color: Theme.surfaceVariantText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall - 1
+                    font.italic: true
+                    wrapMode: Text.Wrap
+                  }
+
+                  Text {
+                    width: parent.width
+                    visible: LauncherService.webAiSummary !== ""
+                    text: LauncherService.webAiSummary
+                    textFormat: Text.MarkdownText
+                    color: Theme.surfaceText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    wrapMode: Text.Wrap
+                    onLinkActivated: function(link) {
+                      LauncherService.openWebLink(link)
+                    }
+                  }
+
+                  Repeater {
+                    model: LauncherService.webAiMessages
+
+                    delegate: Text {
+                      required property var modelData
+                      width: webAiConversationContent.width
+                      text: modelData.text
+                      textFormat: modelData.role === "assistant"
+                        ? Text.MarkdownText : Text.PlainText
+                      color: modelData.role === "assistant"
+                        ? Theme.surfaceText : Theme.primary
+                      font.family: Theme.fontFamily
+                      font.pixelSize: Theme.fontSizeSmall
+                      wrapMode: Text.Wrap
+                      onLinkActivated: function(link) {
+                        LauncherService.openWebLink(link)
+                      }
+                    }
+                  }
+                }
+
+                ScrollBar.vertical: ScrollBar {
+                  width: Theme.spaceXS
+                  policy: ScrollBar.AsNeeded
+                  background: Rectangle { color: "transparent" }
+                  contentItem: Rectangle {
+                    implicitWidth: Theme.spaceXXS
+                    radius: Theme.pillRadius
+                    color: Theme.withAlpha(Theme.primary, 0.62)
+                  }
+                }
+              }
+
+              Text {
+                width: parent.width
+                visible: LauncherService.webAiStatus !== ""
+                  || LauncherService.webAiPending
+                text: LauncherService.webAiStatus !== ""
+                  ? LauncherService.webAiStatus
+                  : qsTr("Generating AI overview…")
+                color: LauncherService.webAiError !== ""
+                  ? Theme.error : Theme.surfaceVariantText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall - 1
+                wrapMode: Text.Wrap
+              }
+
+              Row {
+                width: parent.width
+                spacing: Theme.spaceXS
+                visible: LauncherService.webAiSessionId !== ""
+                  && LauncherService.webAiSummary !== ""
+
+                TextField {
+                  id: webAiChatInput
+                  width: parent.width - webAiSendButton.width
+                    - parent.spacing
+                  height: Theme.spaceXL * 2
+                  placeholderText: qsTr("Ask a follow-up…")
+                  enabled: !LauncherService.webAiPending
+                  color: Theme.surfaceText
+                  font.family: Theme.fontFamily
+                  font.pixelSize: Theme.fontSizeSmall
+                  selectByMouse: true
+                  background: Rectangle {
+                    radius: Theme.cornerRadius
+                    color: Theme.withAlpha(
+                      Theme.surfaceContainerHighest, 0.75
+                    )
+                    border.width: 1
+                    border.color: webAiChatInput.activeFocus
+                      ? Theme.primary : Theme.outlineVariant
+                  }
+                  onAccepted: {
+                    if (LauncherService.sendWebAiMessage(text))
+                      clear()
+                  }
+                }
+
+                Rectangle {
+                  id: webAiSendButton
+                  width: Theme.spaceXL * 2
+                  height: Theme.spaceXL * 2
+                  radius: Theme.hoverRadius
+                  color: webAiSendMouse.containsMouse
+                    ? Theme.withAlpha(Theme.primary, 0.24)
+                    : Theme.withAlpha(Theme.surfaceContainerHighest, 0.75)
+                  opacity: LauncherService.webAiPending ? 0.5 : 1
+
+                  Text {
+                    anchors.centerIn: parent
+                    text: qsTr("Ask")
+                    color: Theme.primary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    font.weight: Font.DemiBold
+                  }
+
+                  MouseArea {
+                    id: webAiSendMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !LauncherService.webAiPending
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      if (LauncherService.sendWebAiMessage(webAiChatInput.text))
+                        webAiChatInput.clear()
+                    }
+                  }
+                }
+              }
             }
 
             Flickable {
