@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Widgets
+import Quickshell.Wayland
 import Quickshell.Services.Mpris
 import Quickshell.Services.Pipewire
 import qs.Common
@@ -246,22 +247,50 @@ BasePill {
   }
 
   PopupWindow {
-  id: overviewPopup
-  anchor.window: root.barWindow
-  anchor.rect.x: root.overviewX
-  anchor.rect.y: root.popupY
-  visible: root.overviewOpen && root.hasMedia
-  grabFocus: true
-  color: "transparent"
-  implicitWidth: root.overviewWidth
-  implicitHeight: root.lyricsOpen ? 500 : 460
+    id: overviewPopup
+    anchor.window: root.barWindow
+    anchor.rect.x: root.overviewX
+    anchor.rect.y: root.popupY
+    visible: root.overviewOpen && root.hasMedia
+      && !ScreenshotService.liveAnnotationActive
+    grabFocus: true
+    color: "transparent"
+    implicitWidth: root.overviewWidth
+    implicitHeight: root.lyricsOpen ? 500 : 460
 
-  onVisibleChanged: {
-    if (!visible)
-      root.overviewOpen = false
+    onVisibleChanged: {
+      if (!visible && !ScreenshotService.liveAnnotationActive)
+        root.overviewOpen = false
+    }
+  }
+
+  PanelWindow {
+    id: overviewOverlay
+    screen: root.parentScreen || Quickshell.screens[0]
+    anchors {
+      top: true
+      left: true
+    }
+    margins {
+      top: root.popupY
+      left: root.overviewX
+    }
+    visible: root.overviewOpen && root.hasMedia
+      && ScreenshotService.liveAnnotationActive
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    surfaceFormat.opaque: false
+    WlrLayershell.namespace: "myquickshell-player-controls"
+    WlrLayershell.layer: ScreenshotService.liveAnnotationActive
+      ? WlrLayer.Top : WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    implicitWidth: root.overviewWidth
+    implicitHeight: root.lyricsOpen ? 500 : 460
   }
 
   Rectangle {
+    parent: ScreenshotService.liveAnnotationActive
+      ? overviewOverlay.contentItem : overviewPopup.contentItem
     anchors.fill: parent
     radius: Theme.cornerRadius
     color: "transparent"
@@ -923,7 +952,6 @@ BasePill {
         }
       }
     }
-  }
   }
 
   content: Component {

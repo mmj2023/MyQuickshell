@@ -27,6 +27,19 @@ Singleton {
     { id: "media-pause", setting: "mediaPauseShortcut", label: qsTr("Pause"), defaultShortcut: "XF86AudioPause", action: "mediaPlayPause", repeating: false },
     { id: "media-next", setting: "mediaNextShortcut", label: qsTr("Next track"), defaultShortcut: "XF86AudioNext", action: "mediaNext", repeating: false }
   ]
+  // DMS's default Hyprland binds omit the keyboard-backlight shortcuts.
+  readonly property var dmsDefaultBindingIds: [
+    "volume-up",
+    "volume-down",
+    "volume-mute",
+    "mic-mute",
+    "brightness-up",
+    "brightness-down",
+    "media-previous",
+    "media-play-pause",
+    "media-pause",
+    "media-next"
+  ]
 
   property var pendingShortcuts: ({})
   property var activeShortcuts: ({})
@@ -36,6 +49,8 @@ Singleton {
   property string shortcutCaptureAction: ""
   property bool shortcutCheckPending: false
   property bool shortcutApplyPending: false
+  property bool restoreCheckPending: false
+  property bool dmsRunning: false
   property string requestedShortcut: ""
   property string requestedShortcutAction: ""
   property bool bindingsSuspended: false
@@ -52,6 +67,12 @@ Singleton {
   property string keyboardBrightnessDevice: ""
   property var brightnessQueue: []
   property var currentBrightnessJob: null
+  property var pendingExternalBrightnessDevices: []
+  property string currentExternalBrightnessDevice: ""
+  property int externalBrightnessReadGeneration: 0
+  property int currentExternalBrightnessReadGeneration: 0
+  property var udevOutputLengths: ({ backlight: 0, leds: 0 })
+  property var udevEventBuffers: ({ backlight: "", leds: "" })
 
   function definition(id) {
     return root.shortcutDefinitions.find(item => item.id === id) || null
@@ -80,6 +101,7 @@ Singleton {
     return root.shortcutCaptureActive
       || root.shortcutCheckPending
       || root.shortcutApplyPending
+      || root.restoreCheckPending
   }
 
   function setPendingShortcut(id, value) {
@@ -160,6 +182,12 @@ Singleton {
     return "media-controls:" + String(id)
   }
 
+  function dmsProvidesShortcut(item, shortcut) {
+    return root.dmsRunning
+      && root.dmsDefaultBindingIds.indexOf(item.id) !== -1
+      && shortcut === item.defaultShortcut
+  }
+
   function unbindShortcut(id) {
     const registry = "_G.__myquickshell_media_control_bindings"
     const key = root.luaString(root.bindingRegistryKey(id))
@@ -168,6 +196,11 @@ Singleton {
         + "local binding = registry and registry[" + key + "]; "
         + "if binding then binding:remove(); registry[" + key + "] = nil end"
     )
+  }
+
+  function clearRegisteredBindings() {
+    for (const item of root.shortcutDefinitions)
+      root.unbindShortcut(item.id)
   }
 
   function bindShortcut(item, shortcut) {
@@ -201,7 +234,7 @@ Singleton {
 
   function restoreConfiguredShortcuts(force, resetPending) {
     if (!SettingsData._hasLoaded || root.shortcutCheckPending
-        || root.shortcutApplyPending)
+        || root.shortcutApplyPending || root.restoreCheckPending)
       return
     if (WorkspacesService.backend !== "hyprland") {
       for (const item of root.shortcutDefinitions)
@@ -215,12 +248,36 @@ Singleton {
     if (force || root.bindingsSuspended)
       root.clearBindings()
 
-    const active = Object.assign({}, root.activeShortcuts)
-    const assigned = []
     for (const item of root.shortcutDefinitions) {
       const shortcut = root.canonicalShortcut(root.configuredShortcut(item.id))
       if (resetPending || root.pendingShortcuts[item.id] === undefined)
         root.setPendingShortcut(item.id, shortcut || root.configuredShortcut(item.id))
+      root.setShortcutStatus(
+        item.id,
+        qsTr("Checking existing Hyprland bindings…"),
+        false
+      )
+    }
+    root.restoreCheckPending = true
+    dmsCheckProcess.running = true
+  }
+
+  function finishConfiguredShortcutRestore(output, configOutput, exitCode, errorText) {
+    if (exitCode !== 0) {
+      root.restoreCheckPending = false
+      const detail = String(errorText || "").trim()
+      const message = detail
+        ? qsTr("Could not check existing Hyprland bindings: %1").arg(detail)
+        : qsTr("Could not check existing Hyprland bindings.")
+      for (const item of root.shortcutDefinitions)
+        root.setShortcutStatus(item.id, message, true)
+      return
+    }
+
+    const active = Object.assign({}, root.activeShortcuts)
+    const assigned = []
+    for (const item of root.shortcutDefinitions) {
+      const shortcut = root.canonicalShortcut(root.configuredShortcut(item.id))
       if (!shortcut) {
         root.setShortcutStatus(item.id, qsTr("The saved shortcut is invalid."), true)
         continue
@@ -230,8 +287,41 @@ Singleton {
         continue
       }
       assigned.push(shortcut)
-      if (!force && active[item.id] === shortcut) {
+      if (root.dmsProvidesShortcut(item, shortcut)) {
+        root.unbindShortcut(item.id)
+        delete active[item.id]
+        root.setShortcutStatus(
+          item.id,
+          qsTr("DMS already handles this key; observing system changes."),
+          false
+        )
+        continue
+      }
+      if (active[item.id] === shortcut) {
         root.setShortcutStatus(item.id, qsTr("Applied: %1").arg(shortcut), false)
+        continue
+      }
+      const existing = WallpaperService.inspectBindings(
+        output, shortcut.toUpperCase()
+      )
+      const configured = ShortcutConfig.inspectBindings(
+        configOutput, shortcut, root.canonicalShortcut
+      )
+      if (!existing.valid || !configured.valid) {
+        root.setShortcutStatus(
+          item.id,
+          qsTr("Could not verify whether %1 is already bound.")
+            .arg(shortcut),
+          true
+        )
+        continue
+      }
+      if (existing.conflict || configured.conflict) {
+        root.setShortcutStatus(
+          item.id,
+          qsTr("Already bound outside MyQuickshell; left unchanged."),
+          false
+        )
         continue
       }
       if (active[item.id])
@@ -242,10 +332,12 @@ Singleton {
     }
     root.activeShortcuts = active
     root.bindingsSuspended = false
+    root.restoreCheckPending = false
   }
 
   function beginShortcutCapture(id) {
-    if (root.shortcutCheckPending || root.shortcutApplyPending)
+    if (root.shortcutCheckPending || root.shortcutApplyPending
+        || root.restoreCheckPending)
       return
     if (!root.definition(id))
       return
@@ -342,7 +434,8 @@ Singleton {
       root.setShortcutStatus(id, qsTr("Finish or cancel shortcut capture first."), true)
       return false
     }
-    if (root.shortcutCheckPending || root.shortcutApplyPending)
+    if (root.shortcutCheckPending || root.shortcutApplyPending
+        || root.restoreCheckPending)
       return false
 
     const shortcut = root.canonicalShortcut(root.shortcutPending(id))
@@ -413,12 +506,35 @@ Singleton {
   }
 
   function showOSD(type, title, detail, icon, value) {
+    if (!SettingsData.mediaOsdShowingEnabled || !root.osdTypeEnabled(type)) {
+      root.clearOSD()
+      return
+    }
     root.osdType = type
     root.osdTitle = title
     root.osdDetail = detail
     root.osdIcon = icon
     root.osdValue = value
     osdTimer.restart()
+  }
+
+  function osdTypeEnabled(type) {
+    if (type === "volume")
+      return SettingsData.mediaVolumeOsdEnabled
+    if (type === "microphone")
+      return SettingsData.mediaMicrophoneOsdEnabled
+    if (type === "brightness")
+      return SettingsData.mediaBrightnessOsdEnabled
+    if (type === "keyboard-brightness")
+      return SettingsData.mediaKeyboardBrightnessOsdEnabled
+    if (type === "media")
+      return SettingsData.mediaPlaybackOsdEnabled
+    return true
+  }
+
+  function clearOSD() {
+    osdTimer.stop()
+    root.osdType = ""
   }
 
   function showVolumeOSD() {
@@ -483,6 +599,21 @@ Singleton {
   function mediaPlayer() {
     const players = Mpris.players ? Mpris.players.values : []
     return players.find(player => player && player.isPlaying) || players[0] || null
+  }
+
+  function showMediaStateOSD() {
+    const player = root.mediaPlayer()
+    if (!player || !player.trackTitle)
+      return
+    const title = String(player.trackTitle || "").trim()
+    const artist = String(player.trackArtist || "").trim()
+    root.showOSD(
+      "media",
+      player.isPlaying ? qsTr("Playing") : qsTr("Paused"),
+      [title, artist].filter(value => value).join(" - "),
+      player.isPlaying ? "pause" : "play_arrow",
+      -1
+    )
   }
 
   function controlMedia(action) {
@@ -597,14 +728,7 @@ Singleton {
       const value = fields.length >= 5
         ? Math.max(0, Math.min(100, parseInt(fields[3], 10))) : NaN
       if (Number.isFinite(value)) {
-        const keyboard = job.kind === "keyboard"
-        root.showOSD(
-          keyboard ? "keyboard-brightness" : "brightness",
-          keyboard ? qsTr("Keyboard brightness") : qsTr("Screen brightness"),
-          qsTr("%1%").arg(value),
-          keyboard ? "keyboard" : "brightness_6",
-          value
-        )
+        root.showBrightnessOSD(job.device, value)
         const shortcut = root.activeShortcuts[job.actionId]
           || root.configuredShortcut(job.actionId)
         root.setShortcutStatus(
@@ -625,6 +749,130 @@ Singleton {
       )
     }
     root.runNextBrightnessJob()
+  }
+
+  function showBrightnessOSD(device, value) {
+    const keyboard = device === root.keyboardBrightnessDevice
+    root.showOSD(
+      keyboard ? "keyboard-brightness" : "brightness",
+      keyboard ? qsTr("Keyboard brightness") : qsTr("Screen brightness"),
+      qsTr("%1%").arg(value),
+      keyboard ? "keyboard" : "brightness_6",
+      value
+    )
+  }
+
+  function startBrightnessMonitors() {
+    const canMonitor = Qt.platform.os === "linux" && root.brightnessCtlAvailable
+    backlightUdevMonitor.running =
+      canMonitor && SettingsData.mediaBrightnessOsdEnabled
+    keyboardUdevMonitor.running =
+      canMonitor && SettingsData.mediaKeyboardBrightnessOsdEnabled
+  }
+
+  function syncBrightnessMonitors() {
+    root.startBrightnessMonitors()
+    root.pendingExternalBrightnessDevices = []
+    root.externalBrightnessReadGeneration += 1
+    root.udevOutputLengths = ({ backlight: 0, leds: 0 })
+    root.udevEventBuffers = ({ backlight: "", leds: "" })
+  }
+
+  function consumeBrightnessUdevOutput(subsystem, output) {
+    if ((subsystem === "backlight" && !SettingsData.mediaBrightnessOsdEnabled)
+        || (subsystem === "leds"
+          && !SettingsData.mediaKeyboardBrightnessOsdEnabled))
+      return
+    const text = String(output || "")
+    const lengths = Object.assign({}, root.udevOutputLengths)
+    let offset = Number(lengths[subsystem]) || 0
+    if (text.length < offset)
+      offset = 0
+    const chunk = text.slice(offset)
+    lengths[subsystem] = text.length
+    root.udevOutputLengths = lengths
+
+    const buffers = Object.assign({}, root.udevEventBuffers)
+    const blocks = (String(buffers[subsystem] || "") + chunk)
+      .split(/\r?\n\r?\n/)
+    buffers[subsystem] = blocks.pop() || ""
+    root.udevEventBuffers = buffers
+
+    for (const block of blocks) {
+      const action = /^ACTION=(.+)$/m.exec(block)?.[1] || ""
+      const eventSubsystem = /^SUBSYSTEM=(.+)$/m.exec(block)?.[1] || ""
+      const devpath = /^DEVPATH=(.+)$/m.exec(block)?.[1] || ""
+      if (eventSubsystem !== subsystem || !devpath)
+        continue
+      if (action === "add" || action === "remove") {
+        if (!brightnessDevicesProcess.running)
+          brightnessDevicesProcess.running = true
+        continue
+      }
+      if (action !== "change")
+        continue
+      root.queueExternalBrightnessUpdate(devpath.slice(devpath.lastIndexOf("/") + 1), subsystem)
+    }
+  }
+
+  function queueExternalBrightnessUpdate(device, subsystem) {
+    if ((subsystem === "backlight" && !SettingsData.mediaBrightnessOsdEnabled)
+        || (subsystem === "leds"
+          && !SettingsData.mediaKeyboardBrightnessOsdEnabled))
+      return
+    const isKnownDevice = subsystem === "backlight"
+      ? device === root.screenBrightnessDevice
+      : device === root.keyboardBrightnessDevice
+    if (!isKnownDevice)
+      return
+
+    const pending = root.pendingExternalBrightnessDevices.slice()
+    if (device !== root.currentExternalBrightnessDevice
+        && pending.indexOf(device) === -1)
+      pending.push(device)
+    root.pendingExternalBrightnessDevices = pending
+    root.runNextExternalBrightnessRead()
+  }
+
+  function runNextExternalBrightnessRead() {
+    if (externalBrightnessInfoProcess.running
+        || root.pendingExternalBrightnessDevices.length === 0)
+      return
+    const pending = root.pendingExternalBrightnessDevices.slice()
+    root.currentExternalBrightnessDevice = pending.shift()
+    root.currentExternalBrightnessReadGeneration =
+      root.externalBrightnessReadGeneration
+    root.pendingExternalBrightnessDevices = pending
+    externalBrightnessInfoProcess.command = [
+      "brightnessctl", "-m", "-d", root.currentExternalBrightnessDevice, "info"
+    ]
+    externalBrightnessInfoProcess.running = true
+  }
+
+  function finishExternalBrightnessRead(exitCode, output, errorText) {
+    const device = root.currentExternalBrightnessDevice
+    const generation = root.currentExternalBrightnessReadGeneration
+    root.currentExternalBrightnessDevice = ""
+    if (generation !== root.externalBrightnessReadGeneration) {
+      root.runNextExternalBrightnessRead()
+      return
+    }
+    if (exitCode !== 0) {
+      const detail = String(errorText || "").trim()
+      console.warn(
+        "MediaControlsService: Could not read externally changed brightness.",
+        detail
+      )
+    } else {
+      const fields = String(output || "").trim().split(",")
+      const value = fields.length >= 5
+        ? Math.max(0, Math.min(100, parseInt(fields[3], 10))) : NaN
+      if (Number.isFinite(value))
+        root.showBrightnessOSD(device, value)
+      else
+        console.warn("MediaControlsService: Invalid brightness response after a device change.")
+    }
+    root.runNextExternalBrightnessRead()
   }
 
   function discoverBrightnessDevices(output, exitCode, errorText) {
@@ -650,6 +898,7 @@ Singleton {
           && deviceClass === "leds" && /kbd|keyboard/i.test(name))
         root.keyboardBrightnessDevice = name
     }
+    root.startBrightnessMonitors()
   }
 
   function executeAction(action) {
@@ -727,6 +976,126 @@ Singleton {
   }
 
   Process {
+    id: backlightUdevMonitor
+    command: [
+      "udevadm", "monitor", "--kernel", "--property",
+      "--subsystem-match=backlight"
+    ]
+    stdout: StdioCollector {
+      id: backlightUdevOutput
+      waitForEnd: false
+      onTextChanged: root.consumeBrightnessUdevOutput(
+        "backlight", backlightUdevOutput.text
+      )
+    }
+    stderr: StdioCollector {
+      id: backlightUdevError
+      waitForEnd: false
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && SettingsData.mediaBrightnessOsdEnabled)
+        console.warn(
+          "MediaControlsService: backlight event monitor stopped.",
+          backlightUdevError.text.trim()
+        )
+    }
+  }
+
+  Process {
+    id: keyboardUdevMonitor
+    command: [
+      "udevadm", "monitor", "--kernel", "--property",
+      "--subsystem-match=leds"
+    ]
+    stdout: StdioCollector {
+      id: keyboardUdevOutput
+      waitForEnd: false
+      onTextChanged: root.consumeBrightnessUdevOutput(
+        "leds", keyboardUdevOutput.text
+      )
+    }
+    stderr: StdioCollector {
+      id: keyboardUdevError
+      waitForEnd: false
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && SettingsData.mediaKeyboardBrightnessOsdEnabled)
+        console.warn(
+          "MediaControlsService: keyboard backlight event monitor stopped.",
+          keyboardUdevError.text.trim()
+        )
+    }
+  }
+
+  Process {
+    id: externalBrightnessInfoProcess
+    command: []
+    stdout: StdioCollector {
+      id: externalBrightnessInfoOutput
+      waitForEnd: true
+    }
+    stderr: StdioCollector {
+      id: externalBrightnessInfoError
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      root.finishExternalBrightnessRead(
+        exitCode,
+        externalBrightnessInfoOutput.text,
+        externalBrightnessInfoError.text
+      )
+    }
+  }
+
+  Process {
+    id: restoreBindCheckProcess
+    command: ["hyprctl", "binds", "-j"]
+    stdout: StdioCollector { id: restoreBindCheckOutput; waitForEnd: true }
+    stderr: StdioCollector { id: restoreBindCheckError; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.finishConfiguredShortcutRestore(
+          restoreBindCheckOutput.text,
+          "",
+          exitCode,
+          restoreBindCheckError.text
+        )
+        return
+      }
+      restoreConfigBindCheckProcess.running = true
+    }
+  }
+
+  Process {
+    id: restoreConfigBindCheckProcess
+    command: [
+      "find", "-L", WallpaperService.hyprlandConfigPath, "-type", "f",
+      "-name", "*.lua", "-exec", "sh", "-c",
+      "for file do printf '\\n__MYQUICKSHELL_LUA_FILE__\\n' || exit 1; cat \"$file\" || exit 1; printf '\\n' || exit 1; done",
+      "sh", "{}", "+"
+    ]
+    stdout: StdioCollector { id: restoreConfigBindCheckOutput; waitForEnd: true }
+    stderr: StdioCollector { id: restoreConfigBindCheckError; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.finishConfiguredShortcutRestore(
+        restoreBindCheckOutput.text,
+        restoreConfigBindCheckOutput.text,
+        exitCode,
+        restoreConfigBindCheckError.text
+      )
+    }
+  }
+
+  Process {
+    id: dmsCheckProcess
+    command: ["pidof", "dms"]
+    onExited: function(exitCode) {
+      root.dmsRunning = exitCode === 0
+      restoreBindCheckProcess.running = true
+    }
+  }
+
+  Process {
     id: bindCheckProcess
     command: ["hyprctl", "binds", "-j"]
     stdout: StdioCollector { id: bindCheckOutput; waitForEnd: true }
@@ -795,8 +1164,10 @@ Singleton {
     }
   }
 
+  // Observe PipeWire state directly; the OSD is independent of the control source.
   Connections {
     target: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
+    enabled: SettingsData.mediaVolumeOsdEnabled
     function onVolumeChanged() {
       if (root.audioStateReady)
         root.showVolumeOSD()
@@ -809,6 +1180,7 @@ Singleton {
 
   Connections {
     target: Pipewire.defaultAudioSource ? Pipewire.defaultAudioSource.audio : null
+    enabled: SettingsData.mediaMicrophoneOsdEnabled
     function onMutedChanged() {
       if (root.audioStateReady) {
         const source = Pipewire.defaultAudioSource
@@ -826,6 +1198,27 @@ Singleton {
   }
 
   Connections {
+    target: root.mediaPlayer()
+    enabled: root.audioStateReady && SettingsData.mediaPlaybackOsdEnabled
+    ignoreUnknownSignals: true
+    function onIsPlayingChanged() {
+      root.showMediaStateOSD()
+    }
+    function onTrackTitleChanged() {
+      root.showMediaStateOSD()
+    }
+    function onTrackArtistChanged() {
+      root.showMediaStateOSD()
+    }
+    function onTrackAlbumChanged() {
+      root.showMediaStateOSD()
+    }
+    function onTrackChanged() {
+      root.showMediaStateOSD()
+    }
+  }
+
+  Connections {
     target: Hyprland
     function onRawEvent(event) {
       if (event.name === "configreloaded")
@@ -835,12 +1228,27 @@ Singleton {
 
   Connections {
     target: SettingsData
+    function onMediaBrightnessOsdEnabledChanged() {
+      root.syncBrightnessMonitors()
+    }
+    function onMediaKeyboardBrightnessOsdEnabledChanged() {
+      root.syncBrightnessMonitors()
+    }
+    function onMediaOsdShowingEnabledChanged() {
+      if (!SettingsData.mediaOsdShowingEnabled)
+        root.clearOSD()
+    }
     function onSettingsApplied() {
       root.restoreConfiguredShortcuts(true, true)
+      root.syncBrightnessMonitors()
+      if (!SettingsData.mediaOsdShowingEnabled)
+        root.clearOSD()
     }
   }
 
   Component.onCompleted: {
+    if (WorkspacesService.backend === "hyprland")
+      root.clearRegisteredBindings()
     brightnessDevicesProcess.running = true
     Qt.callLater(() => {
       root.audioStateReady = true
