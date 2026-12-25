@@ -4,13 +4,14 @@ A self-contained desktop shell for Wayland compositors (primarily Hyprland), bui
 
 ## Features
 
-- **Top Bar**: Workspaces, focused window, clock & calendar overview, weather, system stats (CPU, memory, GPU, disk, battery), system tray, media controls, notifications, and quick settings.
-- **App Launcher**: Search installed applications, desktop actions, open Hyprland windows, shell settings, and command-line actions (`Super+Space`).
-- **Notes**: Tabbed plain-text/Markdown editor with optional headless Neovim backend (`Super+Shift+N`), syntax highlighting, and Markdown preview.
-- **Desktop & Lock Screen**: Interactive desktop icons, desktop widgets (clock, system info, interactive terminal), and a PAM-authenticated lock screen.
-- **Screenshots & OCR**: Region/window/screen capture with live annotations, magnifier, and optional Tesseract OCR.
-- **Notifications & Media**: Built-in freedesktop notification center, toast overlay, and MPRIS media controls OSD.
-- **Wallpapers**: Per-monitor image, video, and 3D model wallpapers with parallax and layering support.
+- **Top Bar & System Monitor**: Workspaces (with live window previews and ScrollOverview), focused window, clock & calendar overview, weather, CPU/memory/GPU/disk/battery pills, GPU & process overview, system tray, Bluetooth (with codec switching & headphone volume cap), and quick settings.
+- **Window Switcher**: `Alt+Tab` live-preview switcher with `Ctrl` latch, workspace/special-workspace grouping, and configurable shortcut.
+- **App Launcher**: `Super+Space` launcher for applications, desktop actions, open windows, settings, local files, shell commands (`>`), arithmetic & unit/date/timezone conversions (`=`, `date`, `time`), hashes (`#`), emoji/symbols (`:`), and web/image search (`@`).
+- **Notes**: Tabbed plain-text/Markdown editor (`Super+Shift+N`) with optional headless Neovim backend, Ex command prompt, syntax highlighting, multicursors, autosave, and Markdown preview.
+- **Desktop & Lock Screen**: Interactive desktop icons, draggable/resizable desktop widgets (analog clock/date, system info, interactive `libghostty-vt` terminal), and a PAM-authenticated lock screen.
+- **Screenshots & OCR**: Region/window/screen capture (`Super+Shift+S`) with live annotations, magnifier, result thumbnail, and optional Tesseract OCR.
+- **Notifications & Media**: Built-in freedesktop notification center, toast overlay with window focus/open actions, and MPRIS media controls OSD.
+- **Wallpapers**: Per-monitor image, video, audio, and 3D model wallpapers with parallax and layering support.
 - **Keyboard Navigation**: Built-in Mouseless grid/hint navigation and CursorFocus overlay.
 
 ## Showcase
